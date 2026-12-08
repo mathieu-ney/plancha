@@ -1,0 +1,236 @@
+# Spécification fonctionnelle — PlanCha (plan-charge-web)
+
+> Version 1.1 · 08/12/2026 · Validée.
+>
+> 1.1 : seul le plan de charge est versionné ; le staffing est un état unique enregistré automatiquement (3.4, 4.3, décision 4). L'écran **Staffing**, présenté en calendrier, remplace l'onglet Calendrier (vue 5) ; menu : Plan de charge · Staffing · Réalisé · Synthèses, plus ⚙ Paramètres. Le « vendu HT » est remplacé par le **budget** de la prestation (3.3, 4.5). Règles d'imputation des retouches par prestation (4.2). Le réalisé est saisi et validé par le chef de projet (décision 6 bis). **L'écran Budget est fusionné dans le Plan de charge** : prestations et budgets se saisissent dans la vue Tableau du plan, et le **budget est versionné avec le plan** (cas de l'avenant, 3.3 et 3.4) ; les coûts hors équipe réels se saisissent dans le Réalisé (3.5), la consommation se lit dans Synthèses (vue Projet), les CJM se gèrent dans Paramètres (3.2).
+>
+> Périmètre : modèle de données et règles de calcul. Les écrans ne sont pas spécifiés ici : ils seront itérés sur une première version codée.
+
+## 1. Objectif
+
+Remplacer le Google Sheet « Suivi Temps BDN » (et les outils Runn / Novus qui l'alimentaient) par **un outil unique** pour, sur chaque projet :
+
+- définir le budget (prestations) et le plan de charge par rôle ;
+- planifier le staffing nominatif ;
+- saisir le réalisé ;
+- suivre les écarts (jours) et la marge (€, sur CJM).
+
+**Hors périmètre** : imports Runn / Novus, reprise des données du Sheet, points d'effort et vélocité, valorisation au TJM de vente, gestion multi-utilisateurs (un seul utilisateur au départ).
+
+**Prévu plus tard** : espace cross-projets (staffing de toutes les personnes sur tous les projets).
+
+## 2. Principes
+
+- **Un espace par projet.** Les données propres à un projet (paramétrage, budget, plan de charge, staffing, réalisé) ne sont visibles que dans son espace.
+- **Référentiel partagé.** Les rôles, les personnes, leurs congés et les jours fériés sont communs à tous les projets ; chaque projet choisit ses membres. Ce partage permet de détecter une surcharge d'une personne tous projets confondus et prépare la future vue cross-projets. Dans un espace projet, la seule information visible sur les autres projets est la **charge totale** d'une ressource nominative ailleurs, par jour, sans détail des projets concernés.
+- **Ressources.** Une **ressource générique** (ex. « Dev 1 ») porte le plan de charge par rôle avant le staffing ; une **ressource nominative** est une personne du référentiel affectée au projet.
+- **Unité de temps** : le jour, par pas de **0,25 j** (0 / 0,25 / 0,5 / 0,75 / 1).
+- **Le jour est la source de vérité.** Toute charge (plan, staffing, réalisé) est stockée par jour. La saisie par période (« du … au …, X j/jour ») n'est qu'un raccourci qui écrit des jours.
+- **Un ordre de travail guidé mais flexible.** L'UX rend naturel l'enchaînement paramètres → plan de charge (budget et charge) → staffing → réalisé (par exemple : menu dans cet ordre, indication de l'étape suivante), sans l'imposer : on peut revenir à tout moment sur un écran précédent. Le niveau de guidage exact sera ajusté à l'usage.
+
+## 3. Modèle de données
+
+### 3.1 Référentiel global
+
+| Entité | Champs principaux | Remarques |
+|---|---|---|
+| **Personne** | prénom, nom, actif | Annuaire partagé entre projets. |
+| **Congé** | personne, date, jours (0,25 → 1) | Partagé entre projets. |
+| **Jour férié** | date, libellé, type (calculé / ajouté / retiré) | Fériés français calculés automatiquement pour toutes les années ; ajouts et retraits manuels possibles. |
+| **Rôle** | libellé court, libellé long, ordre, actif | Référentiel unique pour toute l'application. Ex. DP (Directeur de projet), CP, CF, LT, Dev, UX/UI. Nombre libre. |
+
+### 3.2 Paramétrage d'un projet
+
+| Entité | Champs principaux | Remarques |
+|---|---|---|
+| **Projet** | nom, date de début, date de fin, seuil de marge (défaut 20 %) | Bornes des calendriers et des calculs. Une marge sous le seuil s'affiche en orange. |
+| **Phase** | projet, ordre, nom, date de début, date de fin | Ex. pré-lancement, conception, réalisation, recette, garantie. Nombre libre. |
+| **Sprint** | projet, numéro, date de début, date de fin | Générés depuis la date de début du **Sprint 1** et une durée (en semaines), puis modifiables un par un. **Pas de Sprint 0** : avant le Sprint 1, seules les phases s'appliquent. |
+| **Date clé** | projet, date, libellé | Jalons (kick-off, MEP…) affichés dans les calendriers. |
+| **Rôle du projet** | projet, rôle, stratégie de répartition | Les rôles du référentiel utilisés par le projet. Stratégie : Uniforme / Finir au plus vite / Privilégier la disponibilité / Emploi du temps hebdo stable (cf. 4.2). |
+| **CJM** | rôle du projet, montant (€), date d'effet | Coût journalier moyen du rôle sur ce projet, historisé. Le CJM applicable à un jour est celui dont la date d'effet est la plus récente ≤ ce jour. |
+| **Membre** | projet, personne, rôle | Une personne a **un rôle par projet**. |
+
+### 3.3 Budget
+
+| Entité | Champs principaux | Remarques |
+|---|---|---|
+| **Prestation** | projet, phase, libellé | **Une prestation appartient à une seule phase.** Non versionnée ; son budget est porté par la version du plan (cf. 3.4). Une prestation ajoutée dans un brouillon n'a de budget que dans cette version et les suivantes. |
+| **Coût hors équipe** | prestation, libellé, catégorie | Ex. licence, sous-traitance, frais. Le montant budgété est porté par la version (cf. 3.4) ; les montants réels sont saisis dans le Réalisé (cf. 3.5). |
+
+Le budget se saisit dans l'écran **Plan de charge** (vue Tableau, « + Prestation » par phase) ; il n'y a pas d'écran Budget distinct.
+
+### 3.4 Plan de charge versionné et staffing
+
+**Prévu = plan de charge + staffing.** Seul le **plan de charge**, budgets compris, est versionné (V1, V2…). Le **staffing** est un état unique, non versionné.
+
+| Entité | Champs principaux | Remarques |
+|---|---|---|
+| **Version du plan** | projet, numéro, statut (brouillon / enregistrée), date, libellé ou commentaire | Une seule version en brouillon à la fois. Une version **enregistrée** n'est plus modifiable ; une nouvelle version part d'une copie de la dernière version enregistrée. |
+| **Ligne de charge** | version, prestation, rôle, jours | « 25 j de Dev sur la prestation X ». C'est le plan de charge au niveau agrégé. |
+| **Budget de prestation** | version, prestation, budget (€) | Le budget du projet dans une version = somme des budgets de ses prestations. Un avenant se traduit par une nouvelle version dont les budgets changent ; l'écart à la version précédente est affiché. |
+| **Budget coût hors équipe** | version, coût hors équipe, montant budgété (€) | |
+| **Ressource générique** | projet, rôle, rang, libellé, jours d'absence | Ex. « Développeur 1 », « Développeur 2 ». Créées par la répartition automatique ; communes aux versions (même rôle et même rang = même ressource). |
+| **Charge planifiée (jour)** | version, prestation, rôle, ressource générique, date, jours | Plan de charge détaillé, porté par les ressources génériques. |
+| **Charge staffée (jour)** | projet, prestation, rôle, ressource nominative, ressource générique couverte (facultative), date, jours | Staffing : une personne du référentiel. **Non versionnée, enregistrée automatiquement** à chaque modification ; pas d'état brouillon. |
+
+Règles :
+
+- **Enregistrement du plan** : manuel (« Enregistrer la version »), avec un libellé facultatif (ex. « Après COPIL du 25/06 »). Tant qu'elle n'est pas enregistrée, la version est un brouillon.
+- **Version de référence** : la dernière version **enregistrée**. Le staffing est toujours comparé à elle ; un brouillon n'a aucun effet sur le staffing, les écarts ni les alertes tant qu'il n'est pas enregistré.
+- Enregistrer une nouvelle version **ne modifie pas** le staffing : seule la référence change, et les écarts sont recalculés.
+- **Pas d'historique du staffing** (ni photo à l'enregistrement d'une version). Un journal des modifications pourra être ajouté plus tard si le besoin apparaît.
+- **Reste à pourvoir** d'une ressource générique, par jour : sa charge planifiée dans la version de référence − les charges staffées qui la couvrent. Une ressource générique n'est affichée que tant qu'il lui reste une charge à pourvoir (remplacement partiel dans le temps ou en volume = seul le reliquat reste affiché).
+- Les dates d'arrivée et de sortie d'une ressource générique (date et phase) sont **calculées** : premier et dernier jour où elle porte une charge planifiée.
+
+### 3.5 Réalisé
+
+| Entité | Champs principaux | Remarques |
+|---|---|---|
+| **Charge réalisée (jour)** | projet, prestation, ressource nominative, date, jours | Non versionnée. Le rôle est celui du membre sur le projet. |
+| **Coût hors équipe réel** | coût hors équipe, date, montant (€) | Saisi par le chef de projet dans l'écran Réalisé, en regard du montant budgété de la version de référence. |
+
+- La saisie est **pré-remplie depuis le staffing** et reste ajustable ; seule la valeur enregistrée compte comme réalisé.
+- Prévu et Réalisé peuvent **déborder des dates de la phase** de leur prestation (prestation non terminée au passage à la phase suivante).
+
+## 4. Règles de calcul
+
+### 4.1 Jours ouvrés
+
+Un jour ouvré est un jour du lundi au vendredi qui n'est pas férié. Pour une ressource nominative, un jour de congé réduit sa disponibilité du nombre de jours de congé.
+
+### 4.2 Répartition automatique du plan de charge
+
+Déclenchée depuis l'écran **Plan de charge**, sur la version en brouillon, pour un couple **phase × rôle**, selon la **stratégie de répartition** choisie pour le rôle dans le projet (cf. 3.2).
+
+#### Étapes communes
+
+1. **Charge à répartir** : D = somme des lignes de charge du rôle sur les prestations de la phase.
+2. **Jours disponibles** : les jours ouvrés de la phase, moins les jours d'absence de la ressource générique.
+3. **Absences** : les jours d'absence d'une ressource générique sont répartis uniformément sur ses jours ouvrés de présence ; ces jours ne portent pas de charge.
+4. **Nombre de ressources génériques** : le plus petit k permettant de placer D dans la phase avec la stratégie choisie, sans dépasser **1 j/jour** par ressource. Les ressources génériques d'un rôle sont communes à toutes les phases : « Développeur 1 » en conception et en réalisation est la même ressource générique.
+5. **Placement** selon la stratégie (ci-dessous). Pas de 0,25 j. **Tous les jours prévus sont placés** : le total réparti est égal à D.
+6. **Ventilation par prestation** : si plusieurs prestations de la phase portent le rôle, la charge de chaque jour est ventilée au prorata des lignes de charge, au pas de 0,25 j, le reliquat allant à la première prestation.
+
+#### Stratégies
+
+| Stratégie | Intention | Règle de placement |
+|---|---|---|
+| **Uniforme** | Lisser la charge sur toute la phase. | Chaque ressource reçoit D / k (arrondi à l'inférieur au 0,25 j, reliquat à la ressource de plus petit rang), réparti sur **tous ses jours disponibles**, arrondi à l'inférieur au 0,25 j ; le reliquat est placé par 0,25 j sur les **premiers jours** de la phase. |
+| **Finir au plus vite** | Limiter la durée de staffing. | **Une ressource à la fois** : Dev 1 à 1 j/jour dès le premier jour disponible de la phase jusqu'à saturation (ou épuisement de D), puis Dev 2 à 1 j/jour dès le début de la phase pour le reste, etc. Le dernier jour peut porter une fraction (ex. 0,5 j). |
+| **Privilégier la disponibilité** | Être présent **chaque semaine** de la phase. | Chaque ressource reçoit D / k. Quota hebdomadaire = part / nombre de semaines de la phase (ayant au moins un jour disponible), arrondi à l'inférieur au 0,25 j ; le reliquat est ajouté par 0,25 j aux premières semaines. Dans chaque semaine, le quota est **groupé** sur les premiers jours disponibles (ex. 0,5 j le lundi ; 1,5 j = 1 j lundi + 0,5 j mardi) ; les autres jours restent vides. |
+| **Emploi du temps hebdo stable** | Un rythme régulier, facile à staffer. | Rythmes possibles : **5 j** (plein temps, lun → ven), **4 j** (lun → jeu), **3 j** (lun → mer), **2,5 j** (mi-temps : lun, mar, mer matin), **2 j** (lun, mar), **1 j** (lun). Le rythme est **calculé** : le plus petit rythme ≥ part / nombre de semaines. Il est appliqué chaque semaine dès le début de la phase jusqu'à épuisement de la part ; la dernière semaine absorbe l'arrondi (semaine incomplète). Un jour du rythme férié ou absent est **rattrapé dans la même semaine**, sur le premier jour disponible suivant hors rythme (ex. rythme 3 j avec lundi férié → mar, mer, jeu). Si la semaine n'a plus de jour disponible, la charge est reportée à la fin. |
+
+Le bouton **Réinitialiser** de l'écran Plan de charge efface la charge planifiée du couple phase × rôle de la version en brouillon, pour permettre une saisie manuelle. **Répartir** et **Réinitialiser** n'existent pas dans l'écran Staffing.
+
+#### Retouches à la main et imputation par prestation
+
+Les charges planifiées peuvent être retouchées jour par jour dans le calendrier du Plan de charge (version en brouillon). Chaque jour de charge planifiée étant rattaché à une prestation, une retouche est imputée ainsi :
+
+- **Filtre « Prestation : Toutes »** (par défaut) — chaque quart de jour **ajouté** va à la prestation de la phase qui a le plus grand **manque** pour ce rôle (ligne de charge − jours planifiés) ; chaque quart de jour **retiré** est pris sur celle qui a le plus grand **excédent**, à défaut sur la plus grosse part du jour. À égalité : la première prestation de la phase.
+- **Filtre sur une prestation** — les cellules n'affichent que la part de cette prestation, et toute retouche lui est imputée.
+- L'info-bulle d'une cellule montre sa ventilation par prestation et la dernière imputation (ex. « +0,25 → Lot 2 »).
+- Les **lignes de charge ne sont pas modifiées** par une retouche. Quand les jours planifiés d'un couple prestation × rôle diffèrent de sa ligne de charge, le Tableau le signale sur la cellule (ligne de charge et planifié au jour), et la phase × rôle porte l'état « retouché à la main ».
+
+#### Cas de test
+
+| # | Stratégie | Données | Résultat attendu |
+|---|---|---|---|
+| T1 | Uniforme | 25 j de Dev, phase de 20 jours ouvrés, sans absence | 2 ressources. Dev 1 : 12,5 j ; Dev 2 : 12,5 j. Chacune 0,5 j/jour sur 20 jours, plus 0,25 j sur ses 10 premiers jours. Total = 25 j. |
+| T2 | Uniforme | 10 j de CP, phase de 23 jours ouvrés | 1 ressource. 0,25 j/jour = 5,75 j ; reliquat 4,25 j = 17 × 0,25 j ajoutés sur les 17 premiers jours (0,5 j/jour). Total = 10 j. |
+| T3 | Uniforme | 18 j de LT, phase de 20 jours ouvrés, LT 1 avec 4 j d'absence sur la phase | 16 jours disponibles < 18 j → 2 ressources : 9 j chacune. |
+| T4 | Toutes | Phase sans aucun jour ouvré | Répartition impossible : message d'erreur, rien n'est écrit. |
+| T5 | Au plus vite | 25 j de Dev, phase de 20 jours ouvrés | Dev 1 : 1 j/jour les 20 jours (20 j). Dev 2 : 1 j/jour les 5 premiers jours (5 j). |
+| T6 | Au plus vite | 7,5 j de LT, phase de 20 jours ouvrés | LT 1 : 1 j/jour les 7 premiers jours, 0,5 j le 8e jour. |
+| T7 | Disponibilité | 10 j de CP, phase de 20 semaines | 1 ressource. 0,5 j le premier jour disponible de chaque semaine (en général le lundi). |
+| T8 | Disponibilité | 23 j de CP, phase de 10 semaines | Quota 2,25 j/semaine, reliquat 0,5 j → semaines 1 et 2 : 2,5 j ; semaines 3 à 10 : 2,25 j. Semaine à 2,25 j = 1 j lun + 1 j mar + 0,25 j mer. |
+| T9 | Hebdo stable | 30 j de Dev, phase de 10 semaines | Besoin 3 j/semaine → rythme 3 j : lun → mer pendant 10 semaines. |
+| T10 | Hebdo stable | 26 j de Dev, phase de 10 semaines | Besoin 2,6 j/semaine → rythme 3 j : 8 semaines à 3 j (24 j), semaine 9 à 2 j, semaine 10 vide. |
+| T11 | Hebdo stable | 60 j de Dev, phase de 10 semaines | Besoin 6 j/semaine > 5 j → 2 ressources de 30 j chacune, rythme 3 j. |
+| T12 | Hebdo stable | 30 j de Dev, phase de 10 semaines, lundi de Pâques férié en semaine 4 | Rythme 3 j. Semaine 4 : mar, mer, jeu. Autres semaines : lun → mer. Total = 30 j, fin inchangée. |
+
+### 4.3 Comparaisons
+
+| Comparaison | Référence | Niveau |
+|---|---|---|
+| Staffing vs plan de charge | plan de charge de la **version de référence** (dernière enregistrée) ; seules les charges staffées (personnes nommées) comptent comme staffées | rôle × prestation × phase et jour |
+| Réalisé vs Prévu | staffing, complété du reste à pourvoir des ressources génériques | rôle × prestation × phase et jour |
+| Prévu vs Budget | lignes de charge valorisées et budgets des prestations | prestation, phase, projet |
+
+### 4.4 Alertes
+
+| Niveau | Condition |
+|---|---|
+| **Élevée** | Total staffé ≠ total du plan de charge pour un couple rôle × prestation × phase. |
+| **Élevée** | **Charge sur un congé** : une charge déjà staffée tombe sur un congé ou un férié saisi après coup ; action Déplacer… (plus tard ou sur une autre personne). |
+| **Élevée** | **Poste à pourvoir bientôt** : une ressource générique commence dans moins de 3 semaines sans personne nommée. |
+| **Basse** | **Hors phase** : charge staffée avant le début ou après la fin de la phase de sa ligne (rôle × prestation). La position des jours à l'intérieur de la phase est libre : on ne compare pas le staffing à la répartition jour par jour du plan, qui n'est qu'une proposition. |
+| **Basse** | **Réalisé non validé** : une semaine terminée n'est pas validée dans le Réalisé. |
+| **Basse** | Charge au-delà de 1 j/jour pour une personne (tous projets confondus). |
+
+**Congés et jours fériés : blocage, pas d'alerte.** Le staffing refuse toute charge sur un jour férié, et toute charge au-delà de (1 − congé du jour) pour une personne nominative ; la répartition automatique les évite déjà. **Congé ou férié saisi sur un jour déjà staffé** : la saisie est acceptée et l'application propose aussitôt de **déplacer** la charge concernée, soit **plus tard** (mêmes personne, rôle et prestation, sur ses prochains jours disponibles dans la phase), soit **sur une autre personne** du même rôle disponible ces jours-là. Tant que ce n'est pas fait (par exemple si le congé est saisi par quelqu'un d'autre dans le référentiel commun), une alerte **élevée** « Charge sur un congé » reste affichée avec la même action **Déplacer…**.
+
+### 4.5 Valorisation et marge
+
+Pour une prestation :
+
+- **Budget** = budget de la prestation dans la version considérée (la version de référence pour le staffing et le réalisé).
+- **Coût équipe** = Σ (jours × CJM du rôle à la date du jour).
+- **Coût hors équipe** = montants budgétés (Prévu) ou montants réels (Réalisé).
+- **Marge** = budget − coût équipe − coût hors équipe ; **taux de marge** = marge / budget.
+
+- **Consommé** = coût équipe réalisé (semaines validées) + coût hors équipe réel.
+- **Attendu à date** = coût des charges planifiées au jour de la version de référence jusqu'à aujourd'hui (jours × CJM) + coûts hors équipe budgétés au prorata du temps écoulé de la prestation (premier au dernier jour planifié).
+- **Coût final prévu** = consommé + Prévu des jours à venir valorisé + coûts hors équipe budgétés non encore engagés.
+
+La marge est calculée en trois lectures : **Plan de charge** (lignes de charge de la version de référence), **Prévu** (charges staffées + reste à pourvoir) et **Réalisé** (charges réalisées). La lecture Réalisé (**marge réelle** = budget − coût équipe réalisé − coût hors équipe réel) n'est affichée que pour une prestation **terminée** (plus aucun reste à faire) ; pour une phase, quand toutes ses prestations sont terminées ; pour le projet, elle est calculée sur les prestations terminées uniquement. *(Lecture Réalisé non affichée dans les vues pour l'instant, jugée inutile au 08/12.)* Elle se consolide par phase et pour le projet.
+
+## 5. Vues
+
+Les vues sont organisées **par rôle** : la ligne du rôle porte le plan de charge de référence, suivie des personnes staffées puis des ressources génériques restant à pourvoir. Pas de vue nominative séparée.
+
+| Vue | Contenu |
+|---|---|
+| **Staffing** | Présenté en **calendrier** (il n'y a pas d'onglet Calendrier distinct). Sélecteur d'échelle **Jour · Sprint · Mois · Phases** : mêmes lignes à toutes les échelles, seules les colonnes changent ; cliquer une colonne ouvre l'échelle Jour sur cette période. En **Jour** : une colonne par jour, charge (0,25 → 1), jours fériés et congés identifiables d'un coup d'œil, en-têtes mois, semaine, sprint, phase, dates clés ; pour une personne, la charge prévue sur ses autres projets est signalée. Saisie et modification directes du staffing (enregistrement automatique) ; saisie par période. La ligne Prévu du rôle est en **lecture seule** (elle se modifie dans l'écran Plan de charge). En **Sprint** (plus une colonne « avant / hors sprints »), **Mois** et **Phases** : lecture seule, totaux de jours par période avec écart au plan. L'en-tête affiche la version de référence du plan et l'état d'enregistrement du staffing. |
+| **Plan de charge** | Sur la version en brouillon ; « Enregistrer la version ». Vue **Tableau** : prestations par phase (« + Prestation »), budget, lignes de charge par rôle, coûts hors équipe budgétés, coût et marge, écarts à la version de référence. Vue **Calendrier** : ressources génériques par rôle, répartition automatique et Réinitialiser, retouches à la main. |
+| **Réalisé** | Saisie et validation hebdomadaires par le chef de projet (pré-remplies depuis le staffing) ; coûts hors équipe réels. |
+| **Projet** (menu Synthèses) | Toujours sur la **version de référence** (un brouillon n'y entre pas). Trois indicateurs, chacun avec un verdict coloré : **Où en est-on ?** (consommé − attendu à date, en avance / conforme / en retard à ±5 %, principal écart), **Où va-t-on ?** (marge prévue, seuil 20 %, écart à la marge du plan de charge), **Ce qui reste à régler** (alertes élevées, reste à pourvoir et prochaine arrivée à pourvoir, liens vers les Alertes et le Staffing). Chaque indicateur porte un petit graphique (barre de consommation, jauge de marge 0–40 % avec seuil, anneau de couverture du staffing). Une carte **Versions du plan de charge** compare les versions enregistrées (et le brouillon, signalé comme tel) : budget, coût du plan valorisé, marge et jours. Budget, consommé et jours se lisent dans la ligne Total du tableau. Tableau par phase et prestation : Plan / Prévu (écart au plan) / Réalisé / Reste à faire en jours ; budget, barre de consommation (consommé, coût final prévu, trait de l'**attendu à date** ; la barre entière représente le budget, un dépassement prévu remplit la barre en hachuré rouge ; un consommé en avance de plus de 5 % sur l'attendu est signalé), coût final prévu et marge prévue (= Restant) en €. Pas de marge réelle affichée. Une prestation se déplie **par rôle** (pas de détail par personne), avec dates d'arrivée et de sortie et le reste à pourvoir des ressources génériques. Pas de filtre : la vue porte sur tout le projet (le détail par rôle s'obtient en dépliant une prestation). Pas d'export dans cette version. |
+| **Alertes** (menu Synthèses) | Sélecteur **Projet · Alertes** dans l'écran Synthèses, avec le nombre d'alertes élevées et basses. Staffing comparé à la **version de référence**, recalculé à chaque modification du staffing. Une liste unique, sans filtre : **Élevées** — *Total différent du plan* (rôle, phase · prestation, mini-barre plan vs staffé, écart en jours, explication) *Charge sur un congé* (personne, congé, jours à déplacer, action Déplacer…) et *Poste à pourvoir bientôt* (ressource générique, date d'arrivée, jours staffés) —, puis **Basses** regroupées par type : *Hors phase* (mini-frise phase et dépassement, jours staffés avant ou après, dates), *Surcharge* (plus d'1 j par jour ; personne, charge par jour, période, répartition entre projets), *Réalisé non validé* (semaine, lien vers le Réalisé). Chaque ligne mène au Staffing (ou au Réalisé) filtré sur le couple ou la personne concernée. |
+| **Paramètres** (⚙) | Une seule page, sans menu latéral, en cartes : Projet, Phases (frise avec sprints et dates clés, contrôle de contiguïté, réordonnancement), Sprints (génération depuis le Sprint 1 et une durée, puis modification un par un), Dates clés, Rôles et CJM (stratégie de répartition, CJM historisé par date d'effet), Membres (un rôle par personne, signalement des autres projets). **Enregistrement automatique, non versionné.** Modifier les dates d'une phase marque la répartition de ses rôles « à refaire » dans le Plan de charge (brouillon) ; le staffing n'est jamais modifié. Les rôles, personnes, congés et jours fériés se gèrent dans le référentiel commun. |
+
+**Menu d'un projet** : Plan de charge · Staffing · Réalisé · Synthèses, plus **⚙ Paramètres** (phases, sprints, rôles et stratégies, CJM, membres).
+
+## 6. Données de démonstration
+
+**Pas de reprise des données du Sheet BDN.** Un **jeu de données fictives**, inspiré de la structure du Sheet, sert aux **tests en local** : il est chargé automatiquement dans la base Supabase locale (seed) à chaque réinitialisation, et n'est jamais chargé dans la base de production. Il contient :
+
+- un projet fictif d'environ 11 mois, découpé en 5 phases (pré-lancement, conception, réalisation en sprints de 3 semaines, recette et déploiement, garantie) avec quelques dates clés (kick-off, MEP…) ;
+- les rôles DP, CP, CF, LT, Dev, UX/UI, avec des CJM fictifs ;
+- une dizaine de prestations, avec des budgets réalistes (quelques milliers à quelques centaines de milliers d'euros), et quelques coûts hors équipe ;
+- un plan de charge V1 puis V2 (enregistrées), un staffing sur 8 à 10 personnes fictives, quelques congés et du réalisé sur la première partie du projet.
+
+Aucun nom, client, montant ou identifiant réel n'est repris.
+
+## 7. Décisions complémentaires (validées le 08/12/2026)
+
+### Répartition et plan de charge
+
+1. **Ressources communes aux phases** (4.2, étape 4) : Dev 1 est la même ressource générique dans toutes les phases.
+2. **Période des absences** (4.2, étape 3) : les jours d'absence d'une ressource générique sont répartis sur toute sa période de présence dans le projet.
+3. **Relancer la répartition** : relancer la répartition d'un couple phase × rôle **écrase** les charges des ressources génériques de ce couple (y compris les retouches manuelles), après confirmation. Le staffing n'est jamais modifié.
+
+### Versions
+
+4. **Création d'une version** (révisée en 1.1) : une nouvelle version du plan est créée explicitement (« Nouvelle version ») en brouillon, à partir d'une copie de la dernière version enregistrée, puis enregistrée manuellement. Le staffing n'est pas versionné et ne crée jamais de version.
+
+### Réalisé
+
+5. **Pré-remplissage** : la suggestion issue du staffing est affichée mais n'est enregistrée comme réalisé qu'à la validation, **par semaine** et par personne.
+6. **Prestation du réalisé** : la prestation est reprise du staffing ; on ne la choisit que pour un réalisé hors staffing.
+6 bis. **Qui saisit** (ajouté en 1.1) : le réalisé est saisi et validé par le **chef de projet**, pour toute l'équipe, semaine par semaine ; une semaine validée peut être rouverte.
+
+### Vues et calculs
+
+7. **Restant** (vue Projet) : Restant = Budget − Prévu (comme le Sheet). Ajout d'un **Reste à faire** = Prévu des jours futurs (à partir d'aujourd'hui).
+8. **Coûts hors équipe dans les vues par période** : non ventilés par sprint / mois ; visibles uniquement dans la vue Projet et la marge.
+9. **Cohérence des phases** : les phases sont contiguës, sans chevauchement, et couvrent toute la période du projet (contrôle à la saisie).
