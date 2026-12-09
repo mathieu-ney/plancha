@@ -28,3 +28,7 @@ export function dayClass(d: IsoDate, holidays: Set<IsoDate>, today: IsoDate): st
     .join(' ')
 }
 
+/** Date par défaut de « Répéter jusqu'au » : fin de la phase en cours, sinon 4 semaines plus tard. */
+export function defaultRepeatUntil(from: IsoDate, phases: { start_date: IsoDate; end_date: IsoDate }[]): IsoDate {
+  return phases.find((p) => p.start_date <= from && from <= p.end_date)?.end_date ?? addDays(from, 28)
+}

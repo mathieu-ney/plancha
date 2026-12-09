@@ -7,6 +7,7 @@ import { allocate, spreadAbsence, type Strategy } from '../domain/allocation'
 import { isWeekend, type IsoDate } from '../domain/dates'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { imputeEdit } from '../domain/imputation'
+import { getDb } from '../db/client'
 import { select, writeTx } from './sql'
 
 export type GenericResource = {
@@ -250,8 +251,20 @@ export function setPlannedCell(
   days: number,
   prestationFilter: string | null,
 ): Promise<string> {
-  return writeTx(async (tx) => {
-    const ctx = await context(tx, versionId)
+  return writeTx(async (tx) => applyPlannedCell(tx, await context(tx, versionId), versionId, resourceId, date, days, prestationFilter))
+}
+
+/** Retouche d'une cellule dans une transaction ouverte (saisie ou collage). */
+async function applyPlannedCell(
+  tx: Transaction,
+  ctx: Ctx,
+  versionId: string,
+  resourceId: string,
+  date: IsoDate,
+  days: number,
+  prestationFilter: string | null,
+): Promise<string> {
+  {
     if (days < 0 || days > 1 || days * 4 !== Math.trunc(days * 4)) throw new Error('Charge au pas de 0,25 j, 1 j au plus.')
     if (isWeekend(date) || ctx.holidays.has(date)) throw new Error('Jour non ouvré : aucune charge possible.')
 
@@ -333,7 +346,7 @@ export function setPlannedCell(
       .filter(([, q]) => q !== 0)
       .map(([id, q]) => `${q > 0 ? '+' : '−'}${fmtQ(q)} → ${labels.get(id) ?? '?'}`)
       .join(', ')
-  })
+  }
 }
 
 /** Jours d'absence d'une ressource générique : la répartition de son rôle est à refaire. */
@@ -347,5 +360,106 @@ export function setGenericAbsence(resourceId: string, days: number): Promise<voi
          and v.status = 'draft' and a.status = 'auto'`,
       [resourceId],
     )
+  })
+}
+
+// ───────────── Collage (SPEC §4.6) ─────────────
+
+export type PlannedSnapshot = { keys: { resourceId: string; date: IsoDate }[]; rows: { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }[] }
+
+export type PasteResult = {
+  message: string
+  /** Cellules dont la valeur change. */
+  changed: number
+  /** Jours non placés (férié, congé, semaine validée). */
+  missing: { date: IsoDate; q: number; why: string; who: string }[]
+  /** Écart de total par ligne (clé de ligne → jours). */
+  gaps: Map<string, number>
+  snapshot: PlannedSnapshot
+}
+
+const ROLLBACK = Symbol('aperçu')
+
+/**
+ * Colle des valeurs dans le calendrier du plan (brouillon) : chaque jour
+ * modifié est une retouche à la main, imputée comme une saisie (SPEC §4.2).
+ * Les fériés ne reçoivent rien (non reportés). `dryRun` : aperçu sans écrire.
+ */
+export async function pastePlannedCells(
+  versionId: string,
+  cells: { resourceId: string; date: IsoDate; days: number }[],
+  prestationFilter: string | null,
+  dryRun = false,
+): Promise<PasteResult> {
+  const run = async (tx: Transaction): Promise<PasteResult> => {
+    const ctx = await context(tx, versionId)
+    const keys = cells.map((c) => ({ resourceId: c.resourceId, date: c.date }))
+    const { rows } = await tx.query<PlannedSnapshot['rows'][number]>(
+      `select pl.prestation_id, pl.generic_resource_id, pl.date::text as date, pl.days::float8 as days
+       from planned_load pl join (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
+         on pl.generic_resource_id = t.r and pl.date = t.d
+       where pl.version_id = $1`,
+      [versionId, keys.map((k) => k.resourceId), keys.map((k) => k.date)],
+    )
+    const { rows: names } = await tx.query<{ id: string; label: string }>(
+      `select id, label from generic_resource where id = any($1::uuid[])`,
+      [[...new Set(keys.map((k) => k.resourceId))]],
+    )
+    const label = new Map(names.map((n) => [n.id, n.label]))
+    const current = (r: string, d: IsoDate) =>
+      rows.filter((x) => x.generic_resource_id === r && x.date === d && (!prestationFilter || x.prestation_id === prestationFilter)).reduce((a, x) => a + x.days, 0)
+    let changed = 0
+    const missing: PasteResult['missing'] = []
+    const gaps = new Map<string, number>()
+    for (const c of cells) {
+      if (ctx.holidays.has(c.date)) {
+        if (c.days > 0) missing.push({ date: c.date, q: c.days, why: 'férié', who: label.get(c.resourceId) ?? '' })
+        continue
+      }
+      const before = current(c.resourceId, c.date)
+      if (Math.abs(before - c.days) < 0.001) continue
+      await applyPlannedCell(tx, ctx, versionId, c.resourceId, c.date, c.days, prestationFilter)
+      changed++
+      gaps.set(c.resourceId, (gaps.get(c.resourceId) ?? 0) + c.days - before)
+    }
+    const total = [...gaps.values()].reduce((a, b) => a + b, 0)
+    return {
+      message: `${changed} cellule${changed > 1 ? 's' : ''} modifiée${changed > 1 ? 's' : ''} (${total >= 0 ? '+' : '−'}${fmtQ(Math.round(Math.abs(total) * 4))} j).`,
+      changed,
+      missing,
+      gaps,
+      snapshot: { keys, rows },
+    }
+  }
+  if (!dryRun) return writeTx(run)
+  const db = await getDb()
+  let result: PasteResult | undefined
+  try {
+    await db.transaction(async (tx) => {
+      result = await run(tx)
+      throw ROLLBACK
+    })
+  } catch (e) {
+    if (e !== ROLLBACK) throw e
+  }
+  return result!
+}
+
+/** Annule un collage : remet les cellules telles qu'elles étaient. */
+export function restorePlannedCells(versionId: string, snap: PlannedSnapshot): Promise<void> {
+  return writeTx(async (tx) => {
+    await context(tx, versionId)
+    await tx.query(
+      `delete from planned_load pl using (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
+       where pl.version_id = $1 and pl.generic_resource_id = t.r and pl.date = t.d`,
+      [versionId, snap.keys.map((k) => k.resourceId), snap.keys.map((k) => k.date)],
+    )
+    if (snap.rows.length) {
+      await tx.query(
+        `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
+         select $1, unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::date[]), unnest($5::numeric[])`,
+        [versionId, snap.rows.map((r) => r.prestation_id), snap.rows.map((r) => r.generic_resource_id), snap.rows.map((r) => r.date), snap.rows.map((r) => r.days)],
+      )
+    }
   })
 }

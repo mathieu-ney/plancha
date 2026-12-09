@@ -9,7 +9,7 @@
  */
 import type { Transaction } from '@electric-sql/pglite'
 import { getDb } from '../db/client'
-import { addDays, eachDay, fmtShort, isWeekend, type IsoDate } from '../domain/dates'
+import { addDays, eachDay, fmtShort, isWeekend, mondayOf, type IsoDate } from '../domain/dates'
 import { holidaySet } from '../domain/holidays'
 import { coverDay, imputeStaffing, type CoverageSlot } from '../domain/staffing'
 import { trimToCapacity } from '../domain/synthesis'
@@ -659,5 +659,114 @@ export async function lateLeaveDemo(): Promise<void> {
        where p.first_name = 'Léa' and p.last_name = 'Fontaine'
        on conflict (person_id, date) do update set days = excluded.days`,
     )
+  })
+}
+
+// ───────────── Collage (SPEC §4.6) ─────────────
+
+export type StaffedSnapshot = { keys: { personId: string; date: IsoDate }[]; rows: StaffedLoad[] }
+
+export type StaffedPasteResult = {
+  message: string
+  changed: number
+  missing: { date: IsoDate; q: number; why: string; who: string }[]
+  /** Écart de total par personne (jours). */
+  gaps: Map<string, number>
+  snapshot: StaffedSnapshot
+}
+
+/**
+ * Colle des valeurs dans le staffing (écrasement, zéros compris). Un férié ou
+ * un congé (dans la limite de 1 − congé du jour) ne reçoit pas la valeur, qui
+ * n'est pas reportée ; une semaine dont le réalisé est validé n'est jamais
+ * modifiée. `dryRun` : aperçu sans écrire.
+ */
+export async function pasteStaffedCells(
+  projectId: string,
+  cells: { personId: string; date: IsoDate; days: number }[],
+  prestationFilter: string | null,
+  dryRun = false,
+): Promise<StaffedPasteResult> {
+  const run = async (tx: Transaction): Promise<StaffedPasteResult> => {
+    const m = await StaffingModel.load(tx, projectId)
+    if (!m.hasReference) throw new Error('Aucune version du plan n’est enregistrée.')
+    const keys = cells.map((c) => ({ personId: c.personId, date: c.date }))
+    const { rows } = await tx.query<StaffedLoad>(
+      `select s.prestation_id, s.person_id, s.generic_resource_id, s.date::text as date, s.days::float8 as days
+       from staffed_load s join (select unnest($2::uuid[]) as p, unnest($3::date[]) as d) t on s.person_id = t.p and s.date = t.d
+       where s.project_id = $1`,
+      [projectId, keys.map((k) => k.personId), keys.map((k) => k.date)],
+    )
+    const { rows: validated } = await tx.query<{ person_id: string; week_start: IsoDate }>(
+      `select person_id, week_start::text as week_start from actual_week where project_id = $1 and validated_at is not null`,
+      [projectId],
+    )
+    const locked = new Set(validated.map((v) => `${v.person_id}|${v.week_start}`))
+    const { rows: people } = await tx.query<{ id: string; first_name: string }>(
+      `select id, first_name from person where id = any($1::uuid[])`,
+      [[...new Set(keys.map((k) => k.personId))]],
+    )
+    const who = new Map(people.map((p) => [p.id, p.first_name]))
+    let changed = 0
+    const missing: StaffedPasteResult['missing'] = []
+    const gaps = new Map<string, number>()
+    for (const c of cells) {
+      const name = who.get(c.personId) ?? ''
+      const target = Q(c.days)
+      if (locked.has(`${c.personId}|${mondayOf(c.date)}`)) {
+        missing.push({ date: c.date, q: c.days, why: 'semaine validée', who: name })
+        continue
+      }
+      if (m.holidays.has(c.date)) {
+        if (target > 0) missing.push({ date: c.date, q: c.days, why: 'férié', who: name })
+        continue
+      }
+      const parts = m.partsOf(c.personId, c.date)
+      const before = prestationFilter ? (parts.get(prestationFilter) ?? 0) : [...parts.values()].reduce((a, b) => a + b, 0)
+      const others = prestationFilter ? [...parts].filter(([p]) => p !== prestationFilter).reduce((s, [, q]) => s + q, 0) : 0
+      const q = Math.min(target, Math.max(0, m.capacity(c.personId, c.date) - others))
+      if (q < target) missing.push({ date: c.date, q: (target - q) / 4, why: 'congé', who: name })
+      if (q === before) continue
+      m.setDay(c.personId, c.date, q, prestationFilter)
+      changed++
+      gaps.set(c.personId, (gaps.get(c.personId) ?? 0) + (q - before) / 4)
+    }
+    if (!dryRun) await m.flush(tx)
+    const total = [...gaps.values()].reduce((a, b) => a + b, 0)
+    return {
+      message: `${changed} cellule${changed > 1 ? 's' : ''} modifiée${changed > 1 ? 's' : ''} (${total >= 0 ? '+' : '−'}${fmtQ(Math.round(Math.abs(total) * 4))} j).`,
+      changed,
+      missing,
+      gaps,
+      snapshot: { keys, rows },
+    }
+  }
+  if (!dryRun) return writeTx(run)
+  const db = await getDb()
+  return db.transaction(run)
+}
+
+/** Annule un collage : remet les journées telles qu'elles étaient. */
+export function restoreStaffedCells(projectId: string, snap: StaffedSnapshot): Promise<void> {
+  return writeTx(async (tx) => {
+    await tx.query(
+      `delete from staffed_load s using (select unnest($2::uuid[]) as p, unnest($3::date[]) as d) t
+       where s.project_id = $1 and s.person_id = t.p and s.date = t.d`,
+      [projectId, snap.keys.map((k) => k.personId), snap.keys.map((k) => k.date)],
+    )
+    if (snap.rows.length) {
+      await tx.query(
+        `insert into staffed_load (project_id, person_id, prestation_id, generic_resource_id, date, days)
+         select $1, unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::uuid[]), unnest($5::date[]), unnest($6::numeric[])`,
+        [
+          projectId,
+          snap.rows.map((r) => r.person_id),
+          snap.rows.map((r) => r.prestation_id),
+          snap.rows.map((r) => r.generic_resource_id),
+          snap.rows.map((r) => r.date),
+          snap.rows.map((r) => r.days),
+        ],
+      )
+    }
   })
 }

@@ -1,12 +1,15 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useMemo, useState, type MouseEvent } from 'react'
 import {
+  pastePlannedCells,
   resetPhaseRole,
+  restorePlannedCells,
   setGenericAbsence,
   setPlannedCell,
   spreadPending,
   spreadPhaseRole,
   STRATEGIES,
   type GenericResource,
+  type PlannedSnapshot,
   type PlanCalendarData,
   type PlanVersion,
   type PrestationInfo,
@@ -18,7 +21,9 @@ import { workingDays } from '../domain/holidays'
 import type { VersionContent } from '../domain/planTable'
 import { act, confirmAction, parseNum, showToast } from '../ui/actions'
 import { CalendarHead, CalendarNav } from '../ui/calendar'
-import { dayClass as dayClassOf, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
+import { dayClass as dayClassOf, defaultRepeatUntil, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
+import { SelectionBar } from '../ui/grid'
+import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
 import { Field } from '../ui/components'
 
 type Props = {
@@ -38,6 +43,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
   const [filter, setFilter] = useState<string>('')
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [editing, setEditing] = useState<string | null>(null)
+  const [editInit, setEditInit] = useState<string | undefined>(undefined)
 
   const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
   const resById = useMemo(() => new Map(cal.resources.map((r) => [r.id, r])), [cal.resources])
@@ -102,6 +108,8 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
 
   const commit = async (res: GenericResource, date: IsoDate, raw: string) => {
     setEditing(null)
+    setEditInit(undefined)
+    setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
     const v = raw.trim() === '' ? 0 : parseNum(raw)
     if (!Number.isFinite(v) || v < 0 || v > 1 || v * 4 !== Math.trunc(v * 4)) {
       showToast('Charge au pas de 0,25 j, entre 0 et 1.', 'error')
@@ -130,6 +138,46 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
   }
 
   const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
+
+  // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
+  const rowKeys: string[] = []
+  for (const { role } of roles) {
+    rowKeys.push(`r:${role.id}`)
+    for (const r of visibleResources(role.id)) rowKeys.push(`g:${r.id}`)
+  }
+  const sel = useGridSelection(rowKeys, days)
+  const cellValue = (resId: string, d: IsoDate) => [...(cells.get(`${resId}|${d}`)?.values() ?? [])].reduce((a, b) => a + b, 0)
+  const clip = useGridClipboard<PlannedSnapshot>(sel, {
+    rows: rowKeys,
+    canPaste: editable,
+    valueOf: (row, d) =>
+      row.startsWith('g:')
+        ? cellValue(row.slice(2), d)
+        : visibleResources(row.slice(2)).reduce((t, r) => t + cellValue(r.id, d), 0),
+    parentOf: (row) => (row.startsWith('g:') ? `r:${resById.get(row.slice(2))?.role_id}` : undefined),
+    targetOf: (row) => (row.startsWith('g:') && editable ? row.slice(2) : null),
+    labelOf: (id) => resById.get(id)?.label ?? '?',
+    paste: (list, dryRun) =>
+      pastePlannedCells(
+        version.id,
+        list.map((c) => ({ resourceId: c.target, date: c.date, days: c.days })),
+        filter || null,
+        dryRun,
+      ),
+    restore: (snap) => restorePlannedCells(version.id, snap),
+    edit: (row, d, initial) => {
+      if (!row.startsWith('g:') || !editable || holidays.has(d)) return
+      setEditInit(initial)
+      setEditing(`${row.slice(2)}|${d}`)
+    },
+    track: (p) => p,
+  })
+  const cellSel = (row: string, col: string) =>
+    `${sel.isSelected(row, col) ? ' sel' : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
+  const cellEvents = (row: string, col: string) => ({
+    onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
+    onMouseEnter: () => sel.cellEnter({ row, col }),
+  })
 
   const label = filter ? prestaById.get(filter)?.label : undefined
 
@@ -168,9 +216,9 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
         </div>
       )}
 
-      <div className="card cal-wrap">
+      <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
         <table className="cal">
-          <CalendarHead days={days} settings={settings} holidays={holidays} today={today} />
+          <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)} />
           <tbody>
             {roles.map(({ role, strategy }) => {
               const resources = visibleResources(role.id)
@@ -178,7 +226,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
               return (
                 <Fragment key={role.id}>
                   <tr className="role-row">
-                    <th className="sticky">
+                    <th className="sticky selectable" onClick={(e) => sel.selectRow(`r:${role.id}`, e)}>
                       <strong>{role.code}</strong> <span className="muted">{role.label}</span>
                       <span className="strategy" title={STRATEGIES.find((s) => s.value === strategy)?.hint}>
                         {STRATEGIES.find((s) => s.value === strategy)?.label}
@@ -188,7 +236,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
                       let t = 0
                       for (const r of resources) for (const v of cells.get(`${r.id}|${d}`)?.values() ?? []) t += v
                       return (
-                        <td key={d} className={`role-total ${dayClass(d)}`}>
+                        <td key={d} className={`role-total ${dayClass(d)}${cellSel(`r:${role.id}`, d)}`} {...cellEvents(`r:${role.id}`, d)}>
                           {t ? fmtNum(t) : ''}
                         </td>
                       )
@@ -260,7 +308,10 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
                   </tr>
                   {resources.map((res) => (
                     <tr key={res.id} className="res-row">
-                      <th className="sticky">
+                      <th
+                        className="sticky selectable"
+                        onClick={(e) => (e.target as HTMLElement).closest('input') === null && sel.selectRow(`g:${res.id}`, e)}
+                      >
                         <span className="res-label">{res.label}</span>
                         {editable ? (
                           <span className="absence" title="Jours d'absence de la ressource générique, répartis sur la période du projet">
@@ -314,14 +365,21 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
                               <input
                                 autoFocus
                                 className="cell-input"
-                                defaultValue={v ? fmtNum(v) : ''}
+                                defaultValue={editInit ?? (v ? fmtNum(v) : '')}
                                 aria-label={`${res.label} ${fmtShort(d)}`}
                                 onBlur={(e) => commit(res, d, e.target.value)}
                                 onKeyDown={(e) => {
+                                  e.stopPropagation()
                                   if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                                  if (e.key === 'Escape') setEditing(null)
+                                  if (e.key === 'Escape') {
+                                    setEditing(null)
+                                    setEditInit(undefined)
+                                    sel.wrapRef.current?.focus({ preventScroll: true })
+                                  }
                                 }}
-                                onFocus={(e) => e.target.select()}
+                                onFocus={(e) =>
+                                  editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
+                                }
                               />
                             </td>
                           )
@@ -329,9 +387,10 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
                         return (
                           <td
                             key={d}
-                            className={cls}
+                            className={`${cls}${cellSel(`g:${res.id}`, d)}`}
                             title={tip}
-                            onClick={() => editable && !blocked && setEditing(k)}
+                            {...cellEvents(`g:${res.id}`, d)}
+                            onDoubleClick={() => editable && !blocked && setEditing(k)}
                           >
                             {v > 0 ? fmtNum(v) : blocked ? '' : <span className="dot">·</span>}
                           </td>
@@ -353,6 +412,12 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
           </tbody>
         </table>
       </div>
+      <SelectionBar
+        sel={sel}
+        clip={clip}
+        labelOf={(id) => resById.get(id)?.label ?? '?'}
+        defaultUntil={defaultRepeatUntil(days[days.length - 1], phases)}
+      />
       <div className="legend">
         <span>
           <i className="sw full" /> 1 j
@@ -368,7 +433,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
         </span>
         <span className="muted">
           {editable
-            ? 'Cliquer une cellule pour saisir (0,25 → 1) ; Entrée valide, Échap annule. Sans filtre, une retouche est imputée à la prestation qui en manque le plus.'
+            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Entrée valide, Échap annule. Sans filtre, une retouche est imputée à la prestation qui en manque le plus.'
             : 'Version enregistrée : lecture seule.'}
         </span>
       </div>

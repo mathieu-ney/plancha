@@ -1,15 +1,18 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useMemo, useState, type MouseEvent } from 'react'
 import {
   assignGeneric,
   getProjectSettings,
   getStaffing,
   listHolidayOverrides,
   listPrestations,
+  pasteStaffedCells,
+  restoreStaffedCells,
   setStaffedCell,
   staffPeriod,
   type Member,
   type PrestationInfo,
   type ProjectSettings,
+  type StaffedSnapshot,
   type StaffingData,
 } from '../data'
 import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
@@ -17,7 +20,9 @@ import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
 import { parseNum, showToast } from '../ui/actions'
 import { CalendarHead, CalendarNav } from '../ui/calendar'
-import { dayClass as dayClassOf, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
+import { dayClass as dayClassOf, defaultRepeatUntil, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
+import { SelectionBar } from '../ui/grid'
+import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
 import { friendlyError } from '../data'
 import { useQuery } from '../ui/hooks'
 
@@ -70,6 +75,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const [scale, setScale] = useState<Scale>('day')
   const [filter, setFilter] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
+  const [editInit, setEditInit] = useState<string | undefined>(undefined)
   const [saving, setSaving] = useState(0)
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [assigning, setAssigning] = useState<Assigning | null>(null)
@@ -186,6 +192,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
 
   const commit = (m: Member, d: IsoDate, raw: string) => {
     setEditing(null)
+    setEditInit(undefined)
+    setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
     const v = raw.trim() === '' ? 0 : parseNum(raw)
     if (!Number.isFinite(v) || v < 0 || v > 1 || v * 4 !== Math.trunc(v * 4)) {
       showToast('Charge au pas de 0,25 j, entre 0 et 1.', 'error')
@@ -211,6 +219,63 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     setAssigning({ genericId, personId: first?.person.id ?? '', from, to: sp?.last ?? project.end_date })
     setPeriod(null)
   }
+
+  // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
+  const rowKeys: string[] = []
+  for (const { role } of roles) {
+    rowKeys.push(`r:${role.id}`)
+    for (const m of members.filter((x) => x.role_id === role.id)) rowKeys.push(`p:${m.person.id}`)
+    for (const g of genericsOf(role.id)) rowKeys.push(`g:${g.id}`)
+  }
+  const colKeys = scale === 'day' ? days : (buckets?.periods.map((p) => p.key) ?? [])
+  const sel = useGridSelection(rowKeys, colKeys)
+  const dayValue = (row: string, d: IsoDate) => {
+    const id = row.slice(2)
+    if (row.startsWith('r:')) return model.rolePlan.get(`${id}|${d}`) ?? 0
+    if (row.startsWith('p:')) return staffedOn(id, d)
+    return model.remaining.get(`${id}|${d}`) ?? 0
+  }
+  const personById = new Map(members.map((m) => [m.person.id, m]))
+  const personLabel = (id: string) => (personById.get(id) ? name(personById.get(id)!) : '?')
+  const clip = useGridClipboard<StaffedSnapshot>(sel, {
+    rows: rowKeys,
+    canPaste: scale === 'day' && !!ref,
+    valueOf: (row, col) => (scale === 'day' ? dayValue(row, col) : sumOver(col, (d) => dayValue(row, d))),
+    parentOf: (row) => {
+      if (row.startsWith('p:')) return `r:${roleOfPerson.get(row.slice(2))}`
+      if (row.startsWith('g:')) return `r:${resById.get(row.slice(2))?.role_id}`
+      return undefined
+    },
+    targetOf: (row) => (row.startsWith('p:') && scale === 'day' && ref ? row.slice(2) : null),
+    labelOf: personLabel,
+    paste: (cells, dryRun) =>
+      pasteStaffedCells(
+        projectId,
+        cells.map((c) => ({ personId: c.target, date: c.date, days: c.days })),
+        filter || null,
+        dryRun,
+      ),
+    restore: (snap) => restoreStaffedCells(projectId, snap),
+    edit: (row, col, initial) => {
+      if (!row.startsWith('p:') || scale !== 'day' || !ref || holidays.has(col)) return
+      setEditInit(initial)
+      setEditing(`${row.slice(2)}|${col}`)
+    },
+    track: async (p) => {
+      setSaving((n) => n + 1)
+      try {
+        return await p
+      } finally {
+        setSaving((n) => n - 1)
+      }
+    },
+  })
+  const cellSel = (row: string, col: string) =>
+    `${sel.isSelected(row, col) ? ' sel' : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
+  const cellEvents = (row: string, col: string) => ({
+    onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
+    onMouseEnter: () => sel.cellEnter({ row, col }),
+  })
 
   const label = filter ? prestaById.get(filter)?.label : undefined
   const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
@@ -332,10 +397,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         />
       )}
 
-      <div className="card cal-wrap">
+      <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
         <table className={`cal ${scale === 'day' ? '' : 'agg'}`}>
           {scale === 'day' ? (
-            <CalendarHead days={days} settings={settings} holidays={holidays} today={today} />
+            <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)} />
           ) : (
             <thead>
               <tr className="h-period">
@@ -369,7 +434,11 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               return (
                 <Fragment key={role.id}>
                   <tr className="role-row">
-                    <th className="sticky" title="Plan de charge de la version de référence (lecture seule ; il se modifie dans Plan de charge)">
+                    <th
+                      className="sticky selectable"
+                      title="Plan de charge de la version de référence (lecture seule ; il se modifie dans Plan de charge)"
+                      onClick={(e) => sel.selectRow(`r:${role.id}`, e)}
+                    >
                       <strong>{role.code}</strong> <span className="muted">{role.label}</span>
                       <span className="strategy">plan V{ref?.number ?? '–'}</span>
                     </th>
@@ -380,8 +449,9 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                           return (
                             <td
                               key={d}
-                              className={`role-total ${dayClass(d)}`}
+                              className={`role-total ${dayClass(d)}${cellSel(`r:${role.id}`, d)}`}
                               title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
+                              {...cellEvents(`r:${role.id}`, d)}
                             >
                               {plan ? fmtNum(plan) : ''}
                             </td>
@@ -392,7 +462,12 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                           const st = sumOver(p.key, (d) => model.roleStaffed.get(`${role.id}|${d}`) ?? 0)
                           const gap = st - plan
                           return (
-                            <td key={p.key} className="role-total agg-cell" title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}>
+                            <td
+                              key={p.key}
+                              className={`role-total agg-cell${cellSel(`r:${role.id}`, p.key)}`}
+                              title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
+                              {...cellEvents(`r:${role.id}`, p.key)}
+                            >
                               {plan || st ? fmtNum(plan) : ''}
                               {Math.abs(gap) > 0.001 && (
                                 <span className={`gap ${gap > 0 ? 'over' : 'under'}`}>
@@ -437,7 +512,11 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                   )}
                   {people.map((m) => (
                     <tr key={m.person.id} className="res-row person-row">
-                      <th className="sticky" title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}>
+                      <th
+                        className="sticky selectable"
+                        title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}
+                        onClick={(e) => sel.selectRow(`p:${m.person.id}`, e)}
+                      >
                         <span className="res-label">{name(m)}</span>
                         {!m.person.active && <span className="chip">inactif</span>}
                         {m.other_projects.length > 0 && <span className="elsewhere-tag">+{m.other_projects.length} projet</span>}
@@ -480,20 +559,35 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                                   <input
                                     autoFocus
                                     className="cell-input"
-                                    defaultValue={(filter ? parts?.get(filter) : v) ? fmtNum(filter ? (parts?.get(filter) ?? 0) : v) : ''}
+                                    defaultValue={
+                                      editInit ?? ((filter ? parts?.get(filter) : v) ? fmtNum(filter ? (parts?.get(filter) ?? 0) : v) : '')
+                                    }
                                     aria-label={`${name(m)} ${fmtShort(d)}`}
                                     onBlur={(e) => commit(m, d, e.target.value)}
                                     onKeyDown={(e) => {
+                                      e.stopPropagation()
                                       if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                                      if (e.key === 'Escape') setEditing(null)
+                                      if (e.key === 'Escape') {
+                                        setEditing(null)
+                                        setEditInit(undefined)
+                                        sel.wrapRef.current?.focus({ preventScroll: true })
+                                      }
                                     }}
-                                    onFocus={(e) => e.target.select()}
+                                    onFocus={(e) =>
+                                      editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
+                                    }
                                   />
                                 </td>
                               )
                             }
                             return (
-                              <td key={d} className={cls} title={tip} onClick={() => editable && !blocked && setEditing(k)}>
+                              <td
+                                key={d}
+                                className={`${cls}${cellSel(`p:${m.person.id}`, d)}`}
+                                title={tip}
+                                {...cellEvents(`p:${m.person.id}`, d)}
+                                onDoubleClick={() => editable && !blocked && setEditing(k)}
+                              >
                                 {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
                               </td>
                             )
@@ -501,7 +595,11 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                         : buckets!.periods.map((p) => {
                             const v = sumOver(p.key, (d) => staffedOn(m.person.id, d))
                             return (
-                              <td key={p.key} className="cell agg-cell">
+                              <td
+                                key={p.key}
+                                className={`cell agg-cell${cellSel(`p:${m.person.id}`, p.key)}`}
+                                {...cellEvents(`p:${m.person.id}`, p.key)}
+                              >
                                 {v ? fmtNum(v) : ''}
                               </td>
                             )
@@ -513,7 +611,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                     return (
                       <tr key={g.id} className="res-row generic-row">
                         <th
-                          className="sticky"
+                          className="sticky selectable"
+                          onClick={(e) => (e.target as HTMLElement).tagName !== 'BUTTON' && sel.selectRow(`g:${g.id}`, e)}
                           title={sp ? `Arrivée ${fmtShort(sp.first)} · sortie ${fmtShort(sp.last)} (plan V${ref?.number})` : undefined}
                         >
                           <span className="res-label">{g.label}</span>
@@ -530,7 +629,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                               return (
                                 <td
                                   key={d}
-                                  className={`cell todo ${dayClass(d)}`}
+                                  className={`cell todo ${dayClass(d)}${cellSel(`g:${g.id}`, d)}`}
+                                  {...cellEvents(`g:${g.id}`, d)}
                                   title={v ? `${g.label} · ${fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined}
                                 >
                                   {v > 0 ? fmtNum(v) : ''}
@@ -540,7 +640,11 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                           : buckets!.periods.map((p) => {
                               const v = sumOver(p.key, (d) => model.remaining.get(`${g.id}|${d}`) ?? 0)
                               return (
-                                <td key={p.key} className="cell todo agg-cell">
+                                <td
+                                  key={p.key}
+                                  className={`cell todo agg-cell${cellSel(`g:${g.id}`, p.key)}`}
+                                  {...cellEvents(`g:${g.id}`, p.key)}
+                                >
                                   {v ? fmtNum(v) : ''}
                                 </td>
                               )
@@ -562,6 +666,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           </tbody>
         </table>
       </div>
+      <SelectionBar sel={sel} clip={clip} labelOf={personLabel} defaultUntil={defaultRepeatUntil(days[days.length - 1], phases)} />
       <div className="legend">
         <span>
           <i className="sw full" /> 1 j
@@ -583,7 +688,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         </span>
         <span className="muted">
           {scale === 'day'
-            ? 'Cliquer une cellule pour saisir (0,25 → 1). Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.'
+            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1). Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.'
             : 'Écart au plan : + staffé en trop, − manquant.'}
         </span>
       </div>

@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react'
 /**
  * Éléments communs aux calendriers (Plan de charge, Staffing) : navigation par
  * semaines et en-têtes mois · phase · sprint · semaine · jour.
@@ -68,11 +69,14 @@ export function CalendarHead({
   settings,
   holidays,
   today,
+  onDayClick,
 }: {
   days: IsoDate[]
   settings: ProjectSettings
   holidays: Set<IsoDate>
   today: IsoDate
+  /** Clic sur l'en-tête d'un jour : sélectionne la colonne. */
+  onDayClick?: (d: IsoDate, e: MouseEvent) => void
 }) {
   const { phases, sprints, keyDates } = settings
   const segments = <T,>(key: (d: IsoDate) => T | undefined) => {
@@ -127,8 +131,9 @@ export function CalendarHead({
           return (
             <th
               key={d}
-              className={dayClass(d, holidays, today)}
+              className={`${dayClass(d, holidays, today)}${onDayClick ? ' selectable' : ''}`}
               title={[fmtShort(d), holidays.has(d) ? 'férié' : '', ...kd.map((k) => `⚑ ${k.label}`)].filter(Boolean).join(' · ')}
+              onClick={onDayClick ? (e) => onDayClick(d, e) : undefined}
             >
               <span className="dow">{DOW[isoDow(d)]}</span>
               {Number(d.slice(8))}
