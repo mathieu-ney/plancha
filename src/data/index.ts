@@ -12,6 +12,7 @@ export { getOwnership, onOwnershipChange, takeOverDatabase, type DbOwnership } f
 import { LOCAL_SCHEMA } from '../db/migrations'
 import { spreadAllVersionsForDemo } from './allocation'
 import { staffDemo } from './staffing'
+import { actualsDemo } from './actuals'
 import { notifyChange } from './events'
 
 export * from './types'
@@ -20,6 +21,7 @@ export * from './projects'
 export * from './plan'
 export * from './allocation'
 export * from './staffing'
+export * from './actuals'
 export { onDataChange } from './events'
 export { friendlyError } from './sql'
 
@@ -46,5 +48,7 @@ export async function resetWithDemoData(): Promise<void> {
   await spreadAllVersionsForDemo()
   // Staffing de démo : des personnes reprennent les ressources génériques de la V2.
   await staffDemo()
+  // Réalisé de démo : semaines validées jusqu’au 27/11, issues du staffing avec quelques écarts.
+  await actualsDemo()
   notifyChange()
 }

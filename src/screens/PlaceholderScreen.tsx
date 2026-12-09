@@ -1,7 +1,6 @@
 import { Card } from '../ui/components'
 
 const LOTS: Record<string, string> = {
-  Réalisé: 'lot 5 : saisie et validation hebdomadaires',
   Synthèses: 'lot 6 : vue Projet et Alertes',
 }
 

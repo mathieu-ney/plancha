@@ -119,3 +119,15 @@ describe('valorisation', () => {
     expect(t.totals.byRole).toEqual({ dev: 10, cp: 2.5 })
   })
 })
+
+describe('Numéro de semaine ISO', () => {
+  it('suit la norme ISO 8601', async () => {
+    const { isoWeek } = await import('./dates')
+    expect(isoWeek('2026-11-30')).toBe(49)
+    expect(isoWeek('2026-12-09')).toBe(50)
+    expect(isoWeek('2026-01-01')).toBe(1)
+    expect(isoWeek('2027-01-01')).toBe(53)
+    expect(isoWeek('2027-01-04')).toBe(1)
+    expect(isoWeek('2026-06-01')).toBe(23)
+  })
+})

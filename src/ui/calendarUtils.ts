@@ -1,16 +1,12 @@
 /** Outils communs aux calendriers (voir calendar.tsx). */
 import { useMemo, useState } from 'react'
-import { addDays, isoDow, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { addDays, isoDow, isoWeek, mondayOf, todayIso, type IsoDate } from '../domain/dates'
 
 export const WEEKS = 7
 export const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)
 
-/** ISO 8601 : numéro de semaine. */
-export function weekNumber(d: IsoDate): number {
-  const t = new Date(`${addDays(mondayOf(d), 3)}T00:00:00Z`)
-  const jan4 = new Date(Date.UTC(t.getUTCFullYear(), 0, 4))
-  return 1 + Math.round((t.getTime() - jan4.getTime()) / 86_400_000 / 7 - ((jan4.getUTCDay() + 6) % 7) / 7 + 3 / 7)
-}
+/** Numéro de semaine ISO 8601. */
+export const weekNumber = isoWeek
 
 /** Fenêtre affichée : WEEKS semaines de jours ouvrés (lun → ven) à partir d'un lundi. */
 export function useCalendarWindow(project: { start_date: IsoDate; end_date: IsoDate }) {

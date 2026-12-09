@@ -82,3 +82,11 @@ export function fmtLong(s: IsoDate): string {
 export function fmtWeekday(s: IsoDate): string {
   return FR_WEEKDAY.format(fromIso(s))
 }
+
+/** Numéro de semaine ISO 8601 (la semaine 1 contient le 4 janvier). */
+export function isoWeek(d: IsoDate): number {
+  const thursday = new Date(`${addDays(mondayOf(d), 3)}T00:00:00Z`)
+  const jan4 = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 4))
+  const days = (thursday.getTime() - jan4.getTime()) / 86_400_000
+  return 1 + Math.round((days - 3 + ((jan4.getUTCDay() + 6) % 7)) / 7)
+}
