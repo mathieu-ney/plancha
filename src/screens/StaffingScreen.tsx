@@ -1,0 +1,735 @@
+import { Fragment, useMemo, useState } from 'react'
+import {
+  assignGeneric,
+  getProjectSettings,
+  getStaffing,
+  listHolidayOverrides,
+  listPrestations,
+  setStaffedCell,
+  staffPeriod,
+  type Member,
+  type PrestationInfo,
+  type ProjectSettings,
+  type StaffingData,
+} from '../data'
+import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
+import { holidaySet, workingDays } from '../domain/holidays'
+import { bucketsOf, type Scale } from '../domain/staffing'
+import { parseNum, showToast } from '../ui/actions'
+import { CalendarHead, CalendarNav } from '../ui/calendar'
+import { dayClass as dayClassOf, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
+import { friendlyError } from '../data'
+import { useQuery } from '../ui/hooks'
+
+const SCALES: { value: Scale; label: string }[] = [
+  { value: 'day', label: 'Jour' },
+  { value: 'sprint', label: 'Sprint' },
+  { value: 'month', label: 'Mois' },
+  { value: 'phase', label: 'Phases' },
+]
+
+const name = (m: Member) => `${m.person.first_name} ${m.person.last_name}`
+
+/** Staffing (SPEC §3.4, §5) : personnes nommées par rôle, comparées à la version de référence du plan. */
+export function StaffingScreen({ projectId }: { projectId: string }) {
+  const { data: settings } = useQuery(() => getProjectSettings(projectId), [projectId])
+  const { data: prestations } = useQuery(() => listPrestations(projectId), [projectId])
+  const { data: overrides } = useQuery(listHolidayOverrides, [])
+  const { data: staffing } = useQuery(() => getStaffing(projectId), [projectId])
+  if (!settings || !prestations || !overrides || !staffing) return <div className="muted">Chargement…</div>
+  const holidays = holidaySet(settings.project.start_date, settings.project.end_date, overrides)
+  return (
+    <StaffingView
+      key={projectId}
+      projectId={projectId}
+      settings={settings}
+      prestations={prestations}
+      staffing={staffing}
+      holidays={holidays}
+    />
+  )
+}
+
+type ViewProps = {
+  projectId: string
+  settings: ProjectSettings
+  prestations: PrestationInfo[]
+  staffing: StaffingData
+  holidays: Set<IsoDate>
+}
+
+type Assigning = { genericId: string; personId: string; from: IsoDate; to: IsoDate }
+type PeriodForm = { personId: string; prestationId: string; from: IsoDate; to: IsoDate; perDay: string }
+
+function StaffingView({ projectId, settings, prestations, staffing, holidays }: ViewProps) {
+  const { project, phases, sprints, members } = settings
+  const { start, setStart, days, today } = useCalendarWindow(project)
+  const [scale, setScale] = useState<Scale>('day')
+  const [filter, setFilter] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [saving, setSaving] = useState(0)
+  const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
+  const [assigning, setAssigning] = useState<Assigning | null>(null)
+  const [period, setPeriod] = useState<PeriodForm | null>(null)
+
+  const ref = staffing.reference
+  const inRef = useMemo(() => new Set(staffing.prestationIds), [staffing.prestationIds])
+  const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
+  const resById = useMemo(() => new Map(staffing.resources.map((r) => [r.id, r])), [staffing.resources])
+  const roleOfPerson = useMemo(() => new Map(members.map((m) => [m.person.id, m.role_id])), [members])
+  const keep = (pid: string) => !filter || pid === filter
+
+  // ── Agrégats par jour ──
+  const model = useMemo(() => {
+    const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v)
+    const staffedParts = new Map<string, Map<string, number>>() // personne|date → prestation → j
+    const covered = new Map<string, number>() // générique|date|prestation → j
+    const covers = new Map<string, Set<string>>() // personne|date → ressources couvertes
+    const roleStaffed = new Map<string, number>() // rôle|date
+    const rolePhaseStaffed = new Map<string, number>() // rôle|phase
+    for (const s of staffing.staffed) {
+      if (s.generic_resource_id) {
+        add(covered, `${s.generic_resource_id}|${s.date}|${s.prestation_id}`, s.days)
+        const k = `${s.person_id}|${s.date}`
+        covers.set(k, (covers.get(k) ?? new Set()).add(s.generic_resource_id))
+      }
+      const role = roleOfPerson.get(s.person_id)
+      if (role) add(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
+      if (!keep(s.prestation_id)) continue
+      const k = `${s.person_id}|${s.date}`
+      const parts = staffedParts.get(k) ?? new Map<string, number>()
+      parts.set(s.prestation_id, (parts.get(s.prestation_id) ?? 0) + s.days)
+      staffedParts.set(k, parts)
+      if (role) add(roleStaffed, `${role}|${s.date}`, s.days)
+    }
+    const rolePlan = new Map<string, number>() // rôle|date
+    const remaining = new Map<string, number>() // générique|date
+    const remainingTotal = new Map<string, number>() // générique
+    const span = new Map<string, { first: IsoDate; last: IsoDate }>() // générique : arrivée, sortie
+    for (const p of staffing.planned) {
+      const g = resById.get(p.generic_resource_id)
+      if (!g) continue
+      const sp = span.get(g.id)
+      span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
+      if (!keep(p.prestation_id)) continue
+      add(rolePlan, `${g.role_id}|${p.date}`, p.days)
+      const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
+      if (left > 0.001) {
+        add(remaining, `${g.id}|${p.date}`, left)
+        add(remainingTotal, g.id, left)
+      }
+    }
+    const rolePhasePlan = new Map<string, number>()
+    for (const l of staffing.lines) {
+      if (!inRef.has(l.prestation_id)) continue
+      add(rolePhasePlan, `${l.role_id}|${prestaById.get(l.prestation_id)?.phase_id}`, l.days)
+    }
+    const timeOff = new Map(staffing.timeOff.map((t) => [`${t.person_id}|${t.date}`, t.days]))
+    const elsewhere = new Map(staffing.elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days]))
+    return {
+      staffedParts,
+      covers,
+      roleStaffed,
+      rolePlan,
+      remaining,
+      remainingTotal,
+      span,
+      rolePhasePlan,
+      rolePhaseStaffed,
+      timeOff,
+      elsewhere,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staffing, filter, prestaById, resById, roleOfPerson, inRef])
+
+  const staffedOn = (personId: string, d: IsoDate) =>
+    [...(model.staffedParts.get(`${personId}|${d}`)?.values() ?? [])].reduce((a, b) => a + b, 0)
+
+  // ── Colonnes ──
+  const projectDays = useMemo(
+    () => workingDays(project.start_date, project.end_date, holidays),
+    [project.start_date, project.end_date, holidays],
+  )
+  const buckets = useMemo(
+    () => (scale === 'day' ? null : bucketsOf(scale, projectDays, sprints, phases)),
+    [scale, projectDays, sprints, phases],
+  )
+  /** Somme d'une valeur journalière sur une colonne agrégée. */
+  const sumOver = (key: string, value: (d: IsoDate) => number) =>
+    projectDays.filter((d) => buckets!.keyOf(d) === key).reduce((s, d) => s + value(d), 0)
+
+  // ── Lignes ──
+  const roles = settings.roles.filter(
+    (r) =>
+      members.some((m) => m.role_id === r.role.id) ||
+      staffing.lines.some((l) => l.role_id === r.role.id && inRef.has(l.prestation_id)),
+  )
+  const genericsOf = (roleId: string) =>
+    staffing.resources.filter((g) => g.role_id === roleId && (model.remainingTotal.get(g.id) ?? 0) > 0.001)
+
+  const write = async (p: Promise<string>, onDone?: (msg: string) => void) => {
+    setSaving((n) => n + 1)
+    try {
+      const msg = await p
+      onDone?.(msg)
+      return true
+    } catch (e) {
+      showToast(friendlyError(e), 'error')
+      return false
+    } finally {
+      setSaving((n) => n - 1)
+    }
+  }
+
+  const commit = (m: Member, d: IsoDate, raw: string) => {
+    setEditing(null)
+    const v = raw.trim() === '' ? 0 : parseNum(raw)
+    if (!Number.isFinite(v) || v < 0 || v > 1 || v * 4 !== Math.trunc(v * 4)) {
+      showToast('Charge au pas de 0,25 j, entre 0 et 1.', 'error')
+      return
+    }
+    const parts = model.staffedParts.get(`${m.person.id}|${d}`)
+    const current = filter ? (parts?.get(filter) ?? 0) : staffedOn(m.person.id, d)
+    if (Math.abs(current - v) < 0.001) return
+    void write(setStaffedCell(projectId, m.person.id, d, v, filter || null), (msg) => {
+      if (!msg) return
+      setLastImputation(new Map(lastImputation).set(`${m.person.id}|${d}`, msg))
+      showToast(`${name(m)}, ${fmtShort(d)} : ${msg}`)
+    })
+  }
+
+  const openAssign = (genericId: string) => {
+    const sp = model.span.get(genericId)
+    const role = resById.get(genericId)?.role_id
+    const first = members.find((m) => m.role_id === role && m.person.active)
+    // Premier jour encore à pourvoir.
+    let from = sp?.first ?? project.start_date
+    for (const d of projectDays) if ((model.remaining.get(`${genericId}|${d}`) ?? 0) > 0) { from = d; break }
+    setAssigning({ genericId, personId: first?.person.id ?? '', from, to: sp?.last ?? project.end_date })
+    setPeriod(null)
+  }
+
+  const label = filter ? prestaById.get(filter)?.label : undefined
+  const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
+  const colCount = scale === 'day' ? days.length : (buckets?.periods.length ?? 0)
+
+  return (
+    <div className="stack">
+      <div className="page-head" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+        <h1>Staffing</h1>
+        <div className="seg" role="tablist" aria-label="Échelle">
+          {SCALES.map((s) => (
+            <button key={s.value} type="button" className={scale === s.value ? 'active' : ''} onClick={() => setScale(s.value)}>
+              {s.label}
+            </button>
+          ))}
+        </div>
+        <span className="muted">
+          {ref ? (
+            <>
+              Comparé au plan <strong>V{ref.number}</strong>
+              {ref.label ? ` · ${ref.label}` : ''} (version de référence, enregistrée le {fmtShort(ref.saved_at!.slice(0, 10))})
+            </>
+          ) : (
+            'Aucune version du plan enregistrée'
+          )}
+        </span>
+        <span className="actions">
+          <span className={`chip ${saving ? 'warn' : 'ok'}`} title="Le staffing n'est pas versionné : chaque modification est enregistrée aussitôt.">
+            {saving ? 'Enregistrement…' : '✓ Enregistré automatiquement'}
+          </span>
+        </span>
+      </div>
+
+      {!ref && (
+        <div className="notice warn">
+          ⚠ Le staffing se compare à la dernière version enregistrée du plan de charge. Enregistrez une version dans{' '}
+          <a href={`#/p/${projectId}/plan`}>Plan de charge</a> pour savoir quoi staffer.
+        </div>
+      )}
+
+      <div className="cal-toolbar">
+        {scale === 'day' ? (
+          <CalendarNav start={start} setStart={setStart} days={days} phases={phases} />
+        ) : (
+          <span className="muted">Lecture seule : totaux de jours par {scale === 'phase' ? 'phase' : scale}. Cliquer une colonne l'ouvre au jour.</span>
+        )}
+        <div className="form-row" style={{ gap: 6 }}>
+          <label className="inline">
+            Prestation
+            <select className="field boxed" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="">Toutes</option>
+              {phases.map((ph) => (
+                <optgroup key={ph.id} label={ph.name}>
+                  {prestations
+                    .filter((p) => p.phase_id === ph.id && inRef.has(p.id))
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          {scale === 'day' && (
+            <button
+              type="button"
+              className="btn small"
+              disabled={members.length === 0}
+              onClick={() => {
+                setAssigning(null)
+                setPeriod({ personId: members[0]?.person.id ?? '', prestationId: filter, from: days[0], to: days[4], perDay: '1' })
+              }}
+            >
+              Saisir une période…
+            </button>
+          )}
+        </div>
+      </div>
+
+      {filter && (
+        <div className="notice ok">
+          Filtre « {label} » : les cellules ne montrent que la part de cette prestation, et toute saisie lui est imputée.
+        </div>
+      )}
+
+      {assigning && (
+        <AssignForm
+          value={assigning}
+          onChange={setAssigning}
+          generic={resById.get(assigning.genericId)!.label}
+          candidates={members.filter((m) => m.role_id === resById.get(assigning.genericId)?.role_id && m.person.active)}
+          onCancel={() => setAssigning(null)}
+          onSubmit={async () => {
+            const ok = await write(
+              assignGeneric(projectId, assigning.genericId, assigning.personId, assigning.from, assigning.to),
+              (msg) => showToast(msg),
+            )
+            if (ok) setAssigning(null)
+          }}
+        />
+      )}
+      {period && (
+        <PeriodFormCard
+          value={period}
+          onChange={setPeriod}
+          members={members.filter((m) => m.person.active)}
+          prestations={prestations.filter((p) => inRef.has(p.id))}
+          phases={phases}
+          onCancel={() => setPeriod(null)}
+          onSubmit={async () => {
+            const v = parseNum(period.perDay)
+            const ok = await write(
+              staffPeriod(projectId, period.personId, period.from, period.to, v, period.prestationId || null),
+              (msg) => showToast(msg),
+            )
+            if (ok) setPeriod(null)
+          }}
+        />
+      )}
+
+      <div className="card cal-wrap">
+        <table className={`cal ${scale === 'day' ? '' : 'agg'}`}>
+          {scale === 'day' ? (
+            <CalendarHead days={days} settings={settings} holidays={holidays} today={today} />
+          ) : (
+            <thead>
+              <tr className="h-period">
+                <th className="sticky" />
+                {buckets!.periods.map((p) => (
+                  <th
+                    key={p.key}
+                    className={p.start <= today && today <= p.end ? 'today' : ''}
+                    title={p.key === 'hors' ? `${p.days} jours ouvrés hors ${scale === 'sprint' ? 'sprints' : 'phases'} · ouvrir au jour` : `${fmtShort(p.start)} → ${fmtShort(p.end)} · ouvrir au jour`}
+                    onClick={() => {
+                      setScale('day')
+                      setStart(mondayOf(p.start))
+                    }}
+                  >
+                    <span className="p-label">{p.label}</span>
+                    <span className="p-dates">
+                      {p.key === 'hors' ? `${p.days} j ouvrés` : `${fmtShort(p.start)} → ${fmtShort(p.end)}`}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+          )}
+          <tbody>
+            {roles.map(({ role }) => {
+              const people = members.filter((m) => m.role_id === role.id)
+              const generics = genericsOf(role.id)
+              const rolePhases = phases.filter(
+                (ph) => model.rolePhasePlan.has(`${role.id}|${ph.id}`) || model.rolePhaseStaffed.has(`${role.id}|${ph.id}`),
+              )
+              return (
+                <Fragment key={role.id}>
+                  <tr className="role-row">
+                    <th className="sticky" title="Plan de charge de la version de référence (lecture seule ; il se modifie dans Plan de charge)">
+                      <strong>{role.code}</strong> <span className="muted">{role.label}</span>
+                      <span className="strategy">plan V{ref?.number ?? '–'}</span>
+                    </th>
+                    {scale === 'day'
+                      ? days.map((d) => {
+                          const plan = model.rolePlan.get(`${role.id}|${d}`) ?? 0
+                          const st = model.roleStaffed.get(`${role.id}|${d}`) ?? 0
+                          return (
+                            <td
+                              key={d}
+                              className={`role-total ${dayClass(d)}`}
+                              title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
+                            >
+                              {plan ? fmtNum(plan) : ''}
+                            </td>
+                          )
+                        })
+                      : buckets!.periods.map((p) => {
+                          const plan = sumOver(p.key, (d) => model.rolePlan.get(`${role.id}|${d}`) ?? 0)
+                          const st = sumOver(p.key, (d) => model.roleStaffed.get(`${role.id}|${d}`) ?? 0)
+                          const gap = st - plan
+                          return (
+                            <td key={p.key} className="role-total agg-cell" title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}>
+                              {plan || st ? fmtNum(plan) : ''}
+                              {Math.abs(gap) > 0.001 && (
+                                <span className={`gap ${gap > 0 ? 'over' : 'under'}`}>
+                                  {gap > 0 ? '+' : '−'}
+                                  {fmtNum(Math.abs(gap))}
+                                </span>
+                              )}
+                            </td>
+                          )
+                        })}
+                  </tr>
+                  {rolePhases.length > 0 && (
+                    <tr className="pair-row">
+                      <td colSpan={colCount + 1}>
+                        <div className="pairs">
+                          {rolePhases.map((ph) => {
+                            const plan = model.rolePhasePlan.get(`${role.id}|${ph.id}`) ?? 0
+                            const st = model.rolePhaseStaffed.get(`${role.id}|${ph.id}`) ?? 0
+                            const off = Math.abs(plan - st) > 0.001
+                            return (
+                              <span key={ph.id} className="pair">
+                                <button
+                                  type="button"
+                                  className="link"
+                                  onClick={() => {
+                                    setScale('day')
+                                    setStart(mondayOf(ph.start_date))
+                                  }}
+                                >
+                                  {ph.name}
+                                </button>
+                                <span className={off ? 'off' : ''} title={`Staffé ${fmtNum(st)} j / plan ${fmtNum(plan)} j`}>
+                                  {fmtNum(st)} / {fmtNum(plan)} j staffés
+                                </span>
+                                {!off && <span className="chip ok">complet</span>}
+                              </span>
+                            )
+                          })}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  {people.map((m) => (
+                    <tr key={m.person.id} className="res-row person-row">
+                      <th className="sticky" title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}>
+                        <span className="res-label">{name(m)}</span>
+                        {!m.person.active && <span className="chip">inactif</span>}
+                        {m.other_projects.length > 0 && <span className="elsewhere-tag">+{m.other_projects.length} projet</span>}
+                      </th>
+                      {scale === 'day'
+                        ? days.map((d) => {
+                            const k = `${m.person.id}|${d}`
+                            const parts = model.staffedParts.get(k)
+                            const v = staffedOn(m.person.id, d)
+                            const off = model.timeOff.get(k) ?? 0
+                            const other = model.elsewhere.get(k) ?? 0
+                            const blocked = holidays.has(d) || off >= 1
+                            const editable = !!ref && !holidays.has(d)
+                            const tip = [
+                              `${name(m)} · ${fmtShort(d)}`,
+                              ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
+                              model.covers.get(k)?.size
+                                ? `Remplace : ${[...model.covers.get(k)!].map((g) => resById.get(g)?.label).join(', ')}`
+                                : '',
+                              off ? `Congé : ${fmtNum(off)} j` : '',
+                              other ? `Autres projets : ${fmtNum(other)} j${v + other > 1 ? ' (surcharge)' : ''}` : '',
+                              lastImputation.get(k) ? `Dernière saisie : ${lastImputation.get(k)}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join('\n')
+                            const cls = [
+                              'cell',
+                              dayClass(d),
+                              v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
+                              off ? 'absent' : '',
+                              other ? 'elsewhere' : '',
+                              v + other > 1 ? 'over' : '',
+                              editable && !blocked ? 'editable' : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' ')
+                            if (editing === k) {
+                              return (
+                                <td key={d} className={cls}>
+                                  <input
+                                    autoFocus
+                                    className="cell-input"
+                                    defaultValue={(filter ? parts?.get(filter) : v) ? fmtNum(filter ? (parts?.get(filter) ?? 0) : v) : ''}
+                                    aria-label={`${name(m)} ${fmtShort(d)}`}
+                                    onBlur={(e) => commit(m, d, e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                                      if (e.key === 'Escape') setEditing(null)
+                                    }}
+                                    onFocus={(e) => e.target.select()}
+                                  />
+                                </td>
+                              )
+                            }
+                            return (
+                              <td key={d} className={cls} title={tip} onClick={() => editable && !blocked && setEditing(k)}>
+                                {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
+                              </td>
+                            )
+                          })
+                        : buckets!.periods.map((p) => {
+                            const v = sumOver(p.key, (d) => staffedOn(m.person.id, d))
+                            return (
+                              <td key={p.key} className="cell agg-cell">
+                                {v ? fmtNum(v) : ''}
+                              </td>
+                            )
+                          })}
+                    </tr>
+                  ))}
+                  {generics.map((g) => {
+                    const sp = model.span.get(g.id)
+                    return (
+                      <tr key={g.id} className="res-row generic-row">
+                        <th
+                          className="sticky"
+                          title={sp ? `Arrivée ${fmtShort(sp.first)} · sortie ${fmtShort(sp.last)} (plan V${ref?.number})` : undefined}
+                        >
+                          <span className="res-label">{g.label}</span>
+                          <span className="muted"> à pourvoir {fmtNum(model.remainingTotal.get(g.id) ?? 0)} j</span>{' '}
+                          {people.some((m) => m.person.active) && (
+                            <button type="button" className="btn ghost small" onClick={() => openAssign(g.id)}>
+                              Affecter…
+                            </button>
+                          )}
+                        </th>
+                        {scale === 'day'
+                          ? days.map((d) => {
+                              const v = model.remaining.get(`${g.id}|${d}`) ?? 0
+                              return (
+                                <td
+                                  key={d}
+                                  className={`cell todo ${dayClass(d)}`}
+                                  title={v ? `${g.label} · ${fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined}
+                                >
+                                  {v > 0 ? fmtNum(v) : ''}
+                                </td>
+                              )
+                            })
+                          : buckets!.periods.map((p) => {
+                              const v = sumOver(p.key, (d) => model.remaining.get(`${g.id}|${d}`) ?? 0)
+                              return (
+                                <td key={p.key} className="cell todo agg-cell">
+                                  {v ? fmtNum(v) : ''}
+                                </td>
+                              )
+                            })}
+                      </tr>
+                    )
+                  })}
+                  {people.length === 0 && (
+                    <tr className="res-row">
+                      <th className="sticky muted">Aucun membre de ce rôle</th>
+                      <td colSpan={colCount} className="muted">
+                        Ajoutez des membres dans <a href={`#/p/${projectId}/parametres`}>⚙ Paramètres</a>.
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="legend">
+        <span>
+          <i className="sw full" /> 1 j
+        </span>
+        <span>
+          <i className="sw part q2" /> partiel
+        </span>
+        <span>
+          <i className="sw todo" /> à pourvoir
+        </span>
+        <span>
+          <i className="sw holiday" /> férié
+        </span>
+        <span>
+          <i className="sw absent" /> congé
+        </span>
+        <span>
+          <i className="sw elsewhere" /> chargé sur un autre projet
+        </span>
+        <span className="muted">
+          {scale === 'day'
+            ? 'Cliquer une cellule pour saisir (0,25 → 1). Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.'
+            : 'Écart au plan : + staffé en trop, − manquant.'}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function AssignForm({
+  value,
+  onChange,
+  generic,
+  candidates,
+  onCancel,
+  onSubmit,
+}: {
+  value: Assigning
+  onChange: (v: Assigning) => void
+  generic: string
+  candidates: Member[]
+  onCancel: () => void
+  onSubmit: () => void
+}) {
+  return (
+    <div className="card inline-form">
+      <form
+        className="form-row"
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSubmit()
+        }}
+      >
+        <strong>Affecter {generic} à</strong>
+        <select
+          className="field boxed"
+          value={value.personId}
+          aria-label="Personne"
+          onChange={(e) => onChange({ ...value, personId: e.target.value })}
+        >
+          {candidates.map((m) => (
+            <option key={m.person.id} value={m.person.id}>
+              {name(m)}
+            </option>
+          ))}
+        </select>
+        du
+        <input className="field boxed" type="date" aria-label="Du" value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} />
+        au
+        <input className="field boxed" type="date" aria-label="Au" value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} />
+        <button type="submit" className="btn primary small" disabled={!value.personId || value.from > value.to}>
+          Affecter
+        </button>
+        <button type="button" className="btn ghost small" onClick={onCancel}>
+          Annuler
+        </button>
+      </form>
+      <p className="muted small">
+        La personne reprend jour par jour ce qui reste à pourvoir, dans la limite de ses disponibilités (congés, fériés, charge déjà
+        staffée). Ce qui ne peut pas être placé reste à pourvoir.
+      </p>
+    </div>
+  )
+}
+
+function PeriodFormCard({
+  value,
+  onChange,
+  members,
+  prestations,
+  phases,
+  onCancel,
+  onSubmit,
+}: {
+  phases: ProjectSettings['phases']
+  value: PeriodForm
+  onChange: (v: PeriodForm) => void
+  members: Member[]
+  prestations: PrestationInfo[]
+  onCancel: () => void
+  onSubmit: () => void
+}) {
+  return (
+    <div className="card inline-form">
+      <form
+        className="form-row"
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSubmit()
+        }}
+      >
+        <strong>Saisir une période</strong>
+        <select
+          className="field boxed"
+          value={value.personId}
+          aria-label="Personne"
+          onChange={(e) => onChange({ ...value, personId: e.target.value })}
+        >
+          {members.map((m) => (
+            <option key={m.person.id} value={m.person.id}>
+              {name(m)}
+            </option>
+          ))}
+        </select>
+        <select
+          className="field boxed"
+          style={{ width: 220 }}
+          value={value.prestationId}
+          aria-label="Prestation"
+          onChange={(e) => onChange({ ...value, prestationId: e.target.value })}
+        >
+          <option value="">Prestation : automatique</option>
+          {phases.map((ph) => (
+            <optgroup key={ph.id} label={ph.name}>
+              {prestations
+                .filter((p) => p.phase_id === ph.id)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </select>
+        du
+        <input className="field boxed" type="date" aria-label="Du" value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} />
+        au
+        <input className="field boxed" type="date" aria-label="Au" value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} />
+        <select
+          className="field boxed"
+          value={value.perDay}
+          aria-label="Jours par jour"
+          onChange={(e) => onChange({ ...value, perDay: e.target.value })}
+        >
+          <option value="1">1 j/j</option>
+          <option value="0.75">0,75 j/j</option>
+          <option value="0.5">0,5 j/j</option>
+          <option value="0.25">0,25 j/j</option>
+          <option value="0">0 (effacer)</option>
+        </select>
+        <button type="submit" className="btn primary small" disabled={!value.personId || value.from > value.to}>
+          Appliquer
+        </button>
+        <button type="button" className="btn ghost small" onClick={onCancel}>
+          Annuler
+        </button>
+      </form>
+      <p className="muted small">
+        Jours ouvrés uniquement. Les fériés et congés ne reçoivent pas la charge (elle n’est pas reportée) ; les jours non placés
+        sont signalés.
+      </p>
+    </div>
+  )
+}

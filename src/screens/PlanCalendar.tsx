@@ -13,23 +13,13 @@ import {
   type ProjectSettings,
 } from '../data'
 import { spreadAbsence } from '../domain/allocation'
-import { addDays, addWeeks, fmtShort, isoDow, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
 import { workingDays } from '../domain/holidays'
 import type { VersionContent } from '../domain/planTable'
 import { act, confirmAction, parseNum, showToast } from '../ui/actions'
+import { CalendarHead, CalendarNav } from '../ui/calendar'
+import { dayClass as dayClassOf, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
 import { Field } from '../ui/components'
-
-const WEEKS = 7
-const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)
-const MONTHS = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
-const DOW = ['', 'L', 'M', 'M', 'J', 'V']
-
-/** ISO 8601 : numéro de semaine. */
-function weekNumber(d: IsoDate): number {
-  const t = new Date(`${addDays(mondayOf(d), 3)}T00:00:00Z`)
-  const jan4 = new Date(Date.UTC(t.getUTCFullYear(), 0, 4))
-  return 1 + Math.round((t.getTime() - jan4.getTime()) / 86_400_000 / 7 - ((jan4.getUTCDay() + 6) % 7) / 7 + 3 / 7)
-}
 
 type Props = {
   settings: ProjectSettings
@@ -43,23 +33,13 @@ type Props = {
 /** Plan de charge — vue Calendrier : ressources génériques par rôle, jour par jour (SPEC §4.2, §5). */
 export function PlanCalendar({ settings, version, prestations, content, cal, holidays }: Props) {
   const editable = version.status === 'draft'
-  const { project, phases, sprints, keyDates } = settings
-  const today = todayIso()
-  const [start, setStart] = useState<IsoDate>(() =>
-    mondayOf(today >= project.start_date && today <= project.end_date ? today : project.start_date),
-  )
+  const { project, phases } = settings
+  const { setStart, days, today, start } = useCalendarWindow(project)
   const [filter, setFilter] = useState<string>('')
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [editing, setEditing] = useState<string | null>(null)
 
-  const days = useMemo(() => {
-    const out: IsoDate[] = []
-    for (let d = start; out.length < WEEKS * 5; d = addDays(d, 1)) if (isoDow(d) <= 5) out.push(d)
-    return out
-  }, [start])
-
   const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
-  const phaseById = useMemo(() => new Map(phases.map((p) => [p.id, p])), [phases])
   const resById = useMemo(() => new Map(cal.resources.map((r) => [r.id, r])), [cal.resources])
 
   // Charge par cellule : ressource|date → prestation → jours.
@@ -149,69 +129,14 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
     }
   }
 
-  // ── En-têtes ──
-  const segments = <T,>(key: (d: IsoDate) => T | undefined) => {
-    const out: { value: T | undefined; span: number }[] = []
-    for (const d of days) {
-      const v = key(d)
-      const last = out[out.length - 1]
-      if (last && last.value === v) last.span++
-      else out.push({ value: v, span: 1 })
-    }
-    return out
-  }
-  const monthSegs = segments((d) => d.slice(0, 7))
-  const phaseSegs = segments((d) => phases.find((p) => p.start_date <= d && d <= p.end_date)?.id)
-  const sprintSegs = segments((d) => sprints.find((s) => s.start_date <= d && d <= s.end_date)?.number)
-  const weekSegs = segments((d) => mondayOf(d))
-  const keyDateOn = (d: IsoDate) => keyDates.filter((k) => k.date === d)
-  const dayClass = (d: IsoDate) =>
-    [holidays.has(d) ? 'holiday' : '', d === today ? 'today' : '', d < today ? 'past' : '', isoDow(d) === 1 ? 'week-start' : '']
-      .filter(Boolean)
-      .join(' ')
+  const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
 
   const label = filter ? prestaById.get(filter)?.label : undefined
 
   return (
     <div className="stack">
       <div className="cal-toolbar">
-        <div className="form-row" style={{ gap: 4 }}>
-          <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -WEEKS))} title="Période précédente">
-            «
-          </button>
-          <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -1))} title="Semaine précédente">
-            ‹
-          </button>
-          <button type="button" className="btn small" onClick={() => setStart(mondayOf(today))}>
-            Aujourd'hui
-          </button>
-          <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, 1))} title="Semaine suivante">
-            ›
-          </button>
-          <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, WEEKS))} title="Période suivante">
-            »
-          </button>
-          <select
-            className="field boxed"
-            style={{ width: 200 }}
-            value=""
-            aria-label="Aller à une phase"
-            onChange={(e) => {
-              const p = phaseById.get(e.target.value)
-              if (p) setStart(mondayOf(p.start_date))
-            }}
-          >
-            <option value="">Aller à une phase…</option>
-            {phases.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({fmtShort(p.start_date)})
-              </option>
-            ))}
-          </select>
-          <span className="muted">
-            {fmtShort(days[0])} → {fmtShort(days[days.length - 1])}
-          </span>
-        </div>
+        <CalendarNav start={start} setStart={setStart} days={days} phases={phases} />
         <div className="form-row" style={{ gap: 6 }}>
           <label className="inline">
             Prestation
@@ -245,57 +170,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
 
       <div className="card cal-wrap">
         <table className="cal">
-          <thead>
-            <tr className="h-month">
-              <th className="sticky" />
-              {monthSegs.map((s, i) => (
-                <th key={i} colSpan={s.span}>
-                  {s.span >= 3 ? MONTHS.format(new Date(`${s.value}-01T00:00:00Z`)) : ''}
-                </th>
-              ))}
-            </tr>
-            <tr className="h-phase">
-              <th className="sticky">Phase</th>
-              {phaseSegs.map((s, i) => (
-                <th key={i} colSpan={s.span} className={s.value ? 'on' : ''} title={s.value ? phaseById.get(s.value)?.name : undefined}>
-                  {s.value ? phaseById.get(s.value)?.name : ''}
-                </th>
-              ))}
-            </tr>
-            <tr className="h-sprint">
-              <th className="sticky">Sprint</th>
-              {sprintSegs.map((s, i) => (
-                <th key={i} colSpan={s.span} className={s.value ? 'on' : ''}>
-                  {s.value ? `S${s.value}` : ''}
-                </th>
-              ))}
-            </tr>
-            <tr className="h-week">
-              <th className="sticky">Semaine</th>
-              {weekSegs.map((s, i) => (
-                <th key={i} colSpan={s.span}>
-                  {s.value ? `S${weekNumber(s.value)}` : ''}
-                </th>
-              ))}
-            </tr>
-            <tr className="h-day">
-              <th className="sticky" />
-              {days.map((d) => {
-                const kd = keyDateOn(d)
-                return (
-                  <th
-                    key={d}
-                    className={dayClass(d)}
-                    title={[fmtShort(d), holidays.has(d) ? 'férié' : '', ...kd.map((k) => `⚑ ${k.label}`)].filter(Boolean).join(' · ')}
-                  >
-                    <span className="dow">{DOW[isoDow(d)]}</span>
-                    {Number(d.slice(8))}
-                    {kd.length > 0 && <span className="flag">⚑</span>}
-                  </th>
-                )
-              })}
-            </tr>
-          </thead>
+          <CalendarHead days={days} settings={settings} holidays={holidays} today={today} />
           <tbody>
             {roles.map(({ role, strategy }) => {
               const resources = visibleResources(role.id)

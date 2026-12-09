@@ -150,9 +150,31 @@ join person p on p.first_name = v.first_name
 join role r on r.code = v.code
 where pr.name = 'Appli Mobile Nova (démo)';
 
--- Second projet : plan V1 en brouillon, vide.
+-- Second projet : plan V1 en brouillon, une seule prestation sans charge.
 insert into plan_version (project_id, number, status)
 select id, 1, 'draft' from project where name = 'Appli Mobile Nova (démo)';
+
+insert into prestation (project_id, phase_id, label, sort_order)
+select pr.id, ph.id, 'Développement MVP', 1
+from project pr join phase ph on ph.project_id = pr.id
+where pr.name = 'Appli Mobile Nova (démo)';
+
+insert into prestation_budget (version_id, prestation_id, amount)
+select v.id, p.id, 60000
+from prestation p join plan_version v on v.project_id = p.project_id
+where p.label = 'Développement MVP';
+
+-- Charge « ailleurs » de personnes aussi staffées sur Portail Horizon :
+-- Hugo le vendredi (0,5 j), Claire le lundi (0,25 j).
+insert into staffed_load (project_id, prestation_id, person_id, date, days)
+select p.project_id, p.id, pe.id, d::date, t.days
+from prestation p
+cross join (values ('Hugo', 5, 0.5), ('Claire', 1, 0.25)) as t(first_name, dow, days)
+join person pe on pe.first_name = t.first_name
+cross join generate_series('2026-10-05'::date, '2027-03-26'::date, interval '1 day') d
+where p.label = 'Développement MVP' and extract(isodow from d) = t.dow
+  and d::date not in ('2026-12-25', '2027-01-01')
+  and not exists (select 1 from time_off t where t.person_id = pe.id and t.date = d::date);
 
 -- ───────────── Plan de charge (Portail Horizon) ─────────────
 -- V1 « plan initial », puis V2 « avenant », enregistrées. Pas de brouillon :

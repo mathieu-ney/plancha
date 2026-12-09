@@ -11,6 +11,7 @@ import { getDb, resetWithDemoData as resetDb } from '../db/client'
 export { getOwnership, onOwnershipChange, takeOverDatabase, type DbOwnership } from '../db/client'
 import { LOCAL_SCHEMA } from '../db/migrations'
 import { spreadAllVersionsForDemo } from './allocation'
+import { staffDemo } from './staffing'
 import { notifyChange } from './events'
 
 export * from './types'
@@ -18,6 +19,7 @@ export * from './referential'
 export * from './projects'
 export * from './plan'
 export * from './allocation'
+export * from './staffing'
 export { onDataChange } from './events'
 export { friendlyError } from './sql'
 
@@ -42,5 +44,7 @@ export async function resetWithDemoData(): Promise<void> {
   await resetDb()
   // Le plan détaillé des versions de démo est calculé par le moteur de répartition.
   await spreadAllVersionsForDemo()
+  // Staffing de démo : des personnes reprennent les ressources génériques de la V2.
+  await staffDemo()
   notifyChange()
 }

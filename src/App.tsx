@@ -5,6 +5,7 @@ import { ReferentialScreen } from './screens/ReferentialScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { PlaceholderScreen } from './screens/PlaceholderScreen'
 import { PlanScreen } from './screens/PlanScreen'
+import { StaffingScreen } from './screens/StaffingScreen'
 import { ToastHost } from './ui/components'
 import { act, confirmAction } from './ui/actions'
 import { navigate, useDbOwnership, useQuery, useRoute } from './ui/hooks'
@@ -69,6 +70,8 @@ function Workspace() {
         <SettingsScreen projectId={projectId} />
       ) : section === 'plan' ? (
         <PlanScreen projectId={projectId} />
+      ) : section === 'staffing' ? (
+        <StaffingScreen projectId={projectId} />
       ) : nav ? (
         <PlaceholderScreen title={nav.label} projectId={projectId} />
       ) : null

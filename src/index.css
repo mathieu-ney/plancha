@@ -279,3 +279,27 @@ table.cal td.today { box-shadow: inset 2px 0 0 var(--accent); }
 .page.elsewhere .card { max-width: 520px; padding: 28px; display: grid; gap: 12px; justify-items: start; }
 .page.elsewhere h1 { font-size: 18px; margin: 0; }
 .page.elsewhere .small { font-size: 12px; }
+
+/* ───────── Staffing ───────── */
+.inline-form { padding: 10px 12px; display: grid; gap: 6px; }
+.inline-form .small { font-size: 12px; margin: 0; }
+table.cal tr.generic-row th.sticky { font-weight: 400; color: var(--text-2); font-style: italic; }
+table.cal tr.generic-row th.sticky .btn { font-style: normal; }
+table.cal td.cell.todo { color: #b45309; font-weight: 600; background: repeating-linear-gradient(135deg, #fff7ed 0 4px, #fff 4px 8px); }
+table.cal td.cell.todo:empty { background: none; }
+table.cal td.cell.elsewhere { background-image: linear-gradient(225deg, #f59e0b 0 5px, transparent 5px); }
+table.cal td.cell.over { color: #b91c1c; }
+.elsewhere-tag { margin-left: 6px; font-size: 10px; color: #b45309; font-weight: 600; }
+table.cal.agg thead tr.h-period th { position: sticky; top: 0; z-index: 2; background: var(--surface); height: 40px; min-width: 74px; padding: 2px 6px; cursor: pointer; border-left: 1px solid var(--border); }
+table.cal.agg thead tr.h-period th:hover { background: var(--accent-soft); }
+table.cal.agg thead tr.h-period th.today { box-shadow: inset 0 -2px 0 var(--accent); }
+table.cal.agg thead tr.h-period th.sticky { cursor: default; }
+table.cal .p-label { display: block; font-weight: 600; color: var(--text); }
+table.cal .p-dates { display: block; font-size: 9px; color: var(--text-3); }
+table.cal td.agg-cell { min-width: 74px; height: 28px; border-left: 1px solid var(--border); font-weight: 500; color: var(--text); }
+table.cal td.agg-cell.todo { color: #b45309; }
+table.cal .gap { display: block; font-size: 9px; line-height: 10px; font-weight: 600; }
+table.cal .gap.over { color: var(--accent); }
+table.cal .gap.under { color: var(--warn); }
+.legend .sw.todo { background: repeating-linear-gradient(135deg, #fde3c4 0 3px, #fff 3px 6px); }
+.legend .sw.elsewhere { background: linear-gradient(225deg, #f59e0b 0 6px, #eef0f4 6px); }
