@@ -467,9 +467,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                         <strong>{role.code}</strong> <span className="muted">{role.label}</span>
                       </span>
                       <small className="role-count">{allPeople.length ? `${allPeople.length} pers.` : 'Personne'}</small>
-                      <span className="ptag" title="La ligne du rôle montre le prévu du plan de référence">
-                        Prévu
-                      </span>
                       <PhaseStatus
                         phases={rolePhases.map((ph) => ({
                           phase: ph,
