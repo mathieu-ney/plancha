@@ -283,7 +283,15 @@ export function setRoleStrategy(projectId: string, roleId: string, strategy: Str
 
 /** Refusé si des membres ont ce rôle sur le projet. */
 export function removeProjectRole(projectId: string, roleId: string): Promise<void> {
-  return write(`delete from project_role where project_id = $1 and role_id = $2`, [projectId, roleId])
+  return writeTx(async (tx) => {
+    const { rows } = await tx.query(
+      `select 1 from load_line l join plan_version v on v.id = l.version_id
+       where v.project_id = $1 and l.role_id = $2 limit 1`,
+      [projectId, roleId],
+    )
+    if (rows.length) throw new Error('Rôle utilisé dans le plan de charge : retrait impossible.')
+    await tx.query(`delete from project_role where project_id = $1 and role_id = $2`, [projectId, roleId])
+  })
 }
 
 export function addCjm(projectId: string, roleId: string, amount: number, effective_date: IsoDate): Promise<void> {

@@ -4,6 +4,7 @@ import { ProjectsScreen } from './screens/ProjectsScreen'
 import { ReferentialScreen } from './screens/ReferentialScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { PlaceholderScreen } from './screens/PlaceholderScreen'
+import { PlanScreen } from './screens/PlanScreen'
 import { ToastHost } from './ui/components'
 import { act, confirmAction } from './ui/actions'
 import { navigate, useQuery, useRoute } from './ui/hooks'
@@ -20,7 +21,7 @@ export default function App() {
   const route = useRoute()
   const parts = route.split('/').filter(Boolean)
   const projectId = parts[0] === 'p' ? parts[1] : undefined
-  const section = projectId ? (parts[2] ?? 'parametres') : parts[0]
+  const section = projectId ? (parts[2] ?? 'plan') : parts[0]
 
   const { data: projects } = useQuery(listProjects, [])
   const [busy, setBusy] = useState(false)
@@ -38,6 +39,8 @@ export default function App() {
     screen =
       section === 'parametres' ? (
         <SettingsScreen projectId={projectId} />
+      ) : section === 'plan' ? (
+        <PlanScreen projectId={projectId} />
       ) : nav ? (
         <PlaceholderScreen title={nav.label} projectId={projectId} />
       ) : null

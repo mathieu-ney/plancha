@@ -1,7 +1,7 @@
 import { Card } from '../ui/components'
 
 const LOTS: Record<string, string> = {
-  'Plan de charge': 'lots 2 et 3 : prestations, budgets, lignes de charge, versions, répartition automatique',
+  
   Staffing: 'lot 4 : calendrier Jour · Sprint · Mois · Phases',
   Réalisé: 'lot 5 : saisie et validation hebdomadaires',
   Synthèses: 'lot 6 : vue Projet et Alertes',

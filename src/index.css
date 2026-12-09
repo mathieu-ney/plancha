@@ -176,3 +176,40 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .holiday { display: flex; align-items: center; gap: 8px; padding: 2px 0; break-inside: avoid; }
 .holiday .d { width: 92px; color: var(--text-2); }
 .holiday.removed .label { text-decoration: line-through; color: var(--text-3); }
+
+/* ───────── Plan de charge ───────── */
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; }
+.seg button { border: none; background: var(--surface); padding: 0 10px; height: 26px; cursor: pointer; color: var(--text-2); }
+.seg button + button { border-left: 1px solid var(--border-strong); }
+.seg button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.seg button:disabled { cursor: default; color: var(--text-3); }
+.versions { display: inline-flex; gap: 4px; }
+.version {
+  height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--border-strong);
+  background: var(--surface); cursor: pointer; color: var(--text-2); font-weight: 500;
+}
+.version.draft { border-style: dashed; }
+.version.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.version-info { flex-basis: 100%; display: flex; gap: 8px; align-items: center; color: var(--text-2); font-size: 12px; }
+
+.plan-grid-wrap { overflow-x: auto; }
+table.plan-grid td, table.plan-grid th { padding: 2px 6px; white-space: nowrap; }
+table.plan-grid th { position: sticky; top: 0; z-index: 1; }
+table.plan-grid .role-col { width: 64px; }
+table.plan-grid .field.num { width: 100%; min-width: 48px; }
+table.plan-grid td.num .field { text-align: right; }
+.plan-grid .phase-row td { background: var(--surface-2); border-top: 1px solid var(--border-strong); font-weight: 600; height: 30px; }
+.plan-grid .phase-row td.num { color: var(--text-2); }
+.plan-grid .total-row td { background: #e9eaf6; font-weight: 700; border-top: 2px solid var(--accent); height: 32px; }
+.plan-grid .sub-row td { background: #fbfbfd; font-size: 12px; }
+.presta-label { display: flex; align-items: center; gap: 4px; padding-left: 8px; }
+.presta-label .field { max-width: 300px; }
+.disclosure { border: none; background: none; cursor: pointer; color: var(--text-3); width: 16px; padding: 0; }
+.disclosure:hover { color: var(--text); }
+.indent { padding-left: 34px !important; }
+.indent2 { padding-left: 28px; }
+.delta { display: block; font-size: 10px; line-height: 10px; color: var(--accent); font-weight: 600; }
+.margin.good { color: var(--ok); }
+.margin.low { color: var(--warn); font-weight: 600; }
+.margin.neg { color: var(--danger); font-weight: 600; }
+.warn-mark { color: var(--warn); }

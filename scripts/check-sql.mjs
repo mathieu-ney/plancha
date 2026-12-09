@@ -15,6 +15,10 @@ console.log('seed OK')
 const { rows } = await db.query(`
   select (select count(*) from role) roles, (select count(*) from person) persons,
          (select count(*) from project) projects, (select count(*) from phase) phases,
-         (select count(*) from sprint) sprints, (select count(*) from member) members`)
+         (select count(*) from sprint) sprints, (select count(*) from member) members,
+         (select count(*) from prestation) prestations,
+         (select count(*) from load_line) load_lines,
+         (select string_agg(v.number || ':' || (select sum(amount) from prestation_budget b where b.version_id = v.id), ' ')
+            from plan_version v) budgets_by_version`)
 console.log(rows[0])
 await db.close()

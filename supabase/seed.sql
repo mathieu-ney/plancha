@@ -150,6 +150,130 @@ join person p on p.first_name = v.first_name
 join role r on r.code = v.code
 where pr.name = 'Appli Mobile Nova (démo)';
 
--- Une version de plan en brouillon par projet (le plan sera saisi au lot 2).
+-- Second projet : plan V1 en brouillon, vide.
 insert into plan_version (project_id, number, status)
-select id, 1, 'draft' from project;
+select id, 1, 'draft' from project where name = 'Appli Mobile Nova (démo)';
+
+-- ───────────── Plan de charge (Portail Horizon) ─────────────
+-- V1 « plan initial », puis V2 « avenant », enregistrées. Pas de brouillon :
+-- « Nouvelle version » crée la V3.
+
+insert into plan_version (project_id, number, status, saved_at, label)
+select pr.id, v.n, 'saved', v.saved_at::timestamptz, v.label
+from project pr, (values
+  (1, '2026-05-20 10:00', 'Plan initial (proposition commerciale)'),
+  (2, '2026-11-20 17:30', 'Avenant après COPIL du 19/11')
+) as v(n, saved_at, label)
+where pr.name = 'Portail Horizon (démo)';
+
+insert into prestation (project_id, phase_id, label, sort_order)
+select pr.id, ph.id, v.label, v.ord
+from project pr
+join phase ph on ph.project_id = pr.id
+join (values
+  ('Pré-lancement', 'Cadrage et kick-off', 1),
+  ('Conception', 'Ateliers fonctionnels', 1),
+  ('Conception', 'Maquettes UX/UI', 2),
+  ('Conception', 'Architecture technique', 3),
+  ('Réalisation', 'Lot 1 – Socle et authentification', 1),
+  ('Réalisation', 'Lot 2 – Espace client', 2),
+  ('Réalisation', 'Lot 3 – Back-office', 3),
+  ('Réalisation', 'Lot 4 – Notifications', 4),
+  ('Réalisation', 'Pilotage de la réalisation', 5),
+  ('Recette et déploiement', 'Recette et mise en production', 1),
+  ('Garantie', 'Garantie', 1)
+) as v(phase, label, ord) on v.phase = ph.name
+where pr.name = 'Portail Horizon (démo)';
+
+create temporary table seed_v as
+select v1.id as v1, v2.id as v2
+from project pr
+join plan_version v1 on v1.project_id = pr.id and v1.number = 1
+join plan_version v2 on v2.project_id = pr.id and v2.number = 2
+where pr.name = 'Portail Horizon (démo)';
+
+-- Budgets V1 (le Lot 4 n'existe qu'à partir de la V2).
+insert into prestation_budget (version_id, prestation_id, amount)
+select s.v1, p.id, v.amount
+from seed_v s, prestation p
+join (values
+  ('Cadrage et kick-off', 18000),
+  ('Ateliers fonctionnels', 42000),
+  ('Maquettes UX/UI', 36000),
+  ('Architecture technique', 24000),
+  ('Lot 1 – Socle et authentification', 135000),
+  ('Lot 2 – Espace client', 185000),
+  ('Lot 3 – Back-office', 95000),
+  ('Pilotage de la réalisation', 48000),
+  ('Recette et mise en production', 52000),
+  ('Garantie', 14000)
+) as v(label, amount) on v.label = p.label;
+
+insert into load_line (version_id, prestation_id, role_id, days)
+select s.v1, p.id, r.id, v.days
+from seed_v s, prestation p
+join (values
+  ('Cadrage et kick-off', 'DP', 3), ('Cadrage et kick-off', 'CP', 10), ('Cadrage et kick-off', 'CF', 8),
+  ('Ateliers fonctionnels', 'DP', 3), ('Ateliers fonctionnels', 'CP', 12), ('Ateliers fonctionnels', 'CF', 30),
+  ('Ateliers fonctionnels', 'UX/UI', 10),
+  ('Maquettes UX/UI', 'UX/UI', 40), ('Maquettes UX/UI', 'CF', 6), ('Maquettes UX/UI', 'CP', 4),
+  ('Architecture technique', 'LT', 25), ('Architecture technique', 'Dev', 10),
+  ('Lot 1 – Socle et authentification', 'Dev', 140), ('Lot 1 – Socle et authentification', 'LT', 30),
+  ('Lot 1 – Socle et authentification', 'CF', 15),
+  ('Lot 2 – Espace client', 'Dev', 190), ('Lot 2 – Espace client', 'LT', 35), ('Lot 2 – Espace client', 'CF', 25),
+  ('Lot 2 – Espace client', 'UX/UI', 10),
+  ('Lot 3 – Back-office', 'Dev', 110), ('Lot 3 – Back-office', 'LT', 20), ('Lot 3 – Back-office', 'CF', 15),
+  ('Pilotage de la réalisation', 'DP', 20), ('Pilotage de la réalisation', 'CP', 55),
+  ('Recette et mise en production', 'CF', 25), ('Recette et mise en production', 'Dev', 30),
+  ('Recette et mise en production', 'LT', 10), ('Recette et mise en production', 'CP', 12),
+  ('Garantie', 'Dev', 15), ('Garantie', 'LT', 3), ('Garantie', 'CP', 3)
+) as v(label, code, days) on v.label = p.label
+join role r on r.code = v.code;
+
+insert into extra_cost (prestation_id, label, category)
+select p.id, v.label, v.category
+from prestation p
+join (values
+  ('Maquettes UX/UI', 'Tests utilisateurs', 'Sous-traitance'),
+  ('Lot 2 – Espace client', 'Licence cartographie', 'Licence'),
+  ('Recette et mise en production', 'Audit de sécurité', 'Sous-traitance')
+) as v(prestation, label, category) on v.prestation = p.label;
+
+insert into extra_cost_budget (version_id, extra_cost_id, amount)
+select s.v1, e.id, v.amount
+from seed_v s, extra_cost e
+join (values ('Tests utilisateurs', 4500), ('Licence cartographie', 6000), ('Audit de sécurité', 8000))
+  as v(label, amount) on v.label = e.label;
+
+-- V2 = copie de la V1…
+insert into prestation_budget (version_id, prestation_id, amount)
+select s.v2, b.prestation_id, b.amount from seed_v s join prestation_budget b on b.version_id = s.v1;
+insert into load_line (version_id, prestation_id, role_id, days)
+select s.v2, l.prestation_id, l.role_id, l.days from seed_v s join load_line l on l.version_id = s.v1;
+insert into extra_cost_budget (version_id, extra_cost_id, amount)
+select s.v2, b.extra_cost_id, b.amount from seed_v s join extra_cost_budget b on b.version_id = s.v1;
+
+-- … puis l'avenant : Lot 2 élargi, nouveau Lot 4, licence renégociée.
+update prestation_budget b set amount = 210000
+from seed_v s, prestation p
+where b.version_id = s.v2 and b.prestation_id = p.id and p.label = 'Lot 2 – Espace client';
+
+update load_line l set days = 230
+from seed_v s, prestation p, role r
+where l.version_id = s.v2 and l.prestation_id = p.id and p.label = 'Lot 2 – Espace client'
+  and l.role_id = r.id and r.code = 'Dev';
+
+insert into prestation_budget (version_id, prestation_id, amount)
+select s.v2, p.id, 30000 from seed_v s, prestation p where p.label = 'Lot 4 – Notifications';
+
+insert into load_line (version_id, prestation_id, role_id, days)
+select s.v2, p.id, r.id, v.days
+from seed_v s, prestation p, (values ('Dev', 35), ('LT', 5), ('CF', 4)) as v(code, days)
+join role r on r.code = v.code
+where p.label = 'Lot 4 – Notifications';
+
+update extra_cost_budget b set amount = 4800
+from seed_v s, extra_cost e
+where b.version_id = s.v2 and b.extra_cost_id = e.id and e.label = 'Licence cartographie';
+
+drop table seed_v;

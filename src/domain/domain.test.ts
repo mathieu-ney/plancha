@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { easterSunday, frenchHolidays, holidaySet, holidaysOfYear, workingDays } from './holidays'
 import { checkPhases, generateSprints } from './planning'
+import { buildPlanTable, lineKey } from './planTable'
+import { averageCjm, cjmAt } from './valuation'
 
 describe('fériés', () => {
   it('calcule Pâques', () => {
@@ -63,5 +65,57 @@ describe('phases', () => {
       { name: 'C', start_date: '2026-07-10', end_date: '2026-07-31' },
     ])
     expect(issues.map((i) => i.message)).toEqual(['Trou entre A et B.', 'C chevauche B.'])
+  })
+})
+
+describe('valorisation', () => {
+  const cjm = [
+    { amount: 480, effective_date: '2026-06-01' },
+    { amount: 500, effective_date: '2027-01-01' },
+  ]
+  it('prend le CJM de date d\'effet la plus récente ≤ jour', () => {
+    expect(cjmAt(cjm, '2026-05-31')).toBeUndefined()
+    expect(cjmAt(cjm, '2026-12-31')).toBe(480)
+    expect(cjmAt(cjm, '2027-01-04')).toBe(500)
+  })
+  it('moyenne le CJM sur les jours ouvrés', () => {
+    expect(averageCjm(cjm, ['2026-12-30', '2026-12-31', '2027-01-04', '2027-01-05'], '2026-12-30')).toEqual({
+      value: 490,
+      missing: false,
+    })
+    expect(averageCjm(cjm, ['2026-05-29', '2026-06-01'], '2026-05-29').missing).toBe(true)
+  })
+
+  it('calcule coût, marge et totaux du tableau', () => {
+    const t = buildPlanTable(
+      {
+        phases: [{ id: 'ph', name: 'Réalisation', start_date: '2026-09-07', end_date: '2026-09-11' }],
+        prestations: [
+          { id: 'a', phase_id: 'ph', label: 'Lot A', sort_order: 1 },
+          { id: 'b', phase_id: 'ph', label: 'Lot B', sort_order: 2 },
+        ],
+        roles: [
+          { id: 'dev', code: 'Dev', cjm },
+          { id: 'cp', code: 'CP', cjm: [{ amount: 600, effective_date: '2026-01-01' }] },
+        ],
+        holidays: new Set(),
+      },
+      {
+        budgets: new Map([['a', 10000]]), // b absente de la version
+        lines: new Map([
+          [lineKey('a', 'dev'), 10],
+          [lineKey('a', 'cp'), 2.5],
+          [lineKey('b', 'dev'), 99],
+        ]),
+        extraCosts: [{ id: 'x', prestation_id: 'a', label: 'Licence', category: 'licence', amount: 500 }],
+      },
+    )
+    const row = t.phases[0].rows
+    expect(row.map((r) => r.id)).toEqual(['a'])
+    expect(row[0].figures.teamCost).toBe(10 * 480 + 2.5 * 600)
+    expect(row[0].figures.margin).toBe(10000 - 6300 - 500)
+    expect(row[0].figures.rate).toBeCloseTo(0.32)
+    expect(t.totals.days).toBe(12.5)
+    expect(t.totals.byRole).toEqual({ dev: 10, cp: 2.5 })
   })
 })

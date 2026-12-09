@@ -1,0 +1,332 @@
+/**
+ * Plan de charge versionné (SPEC §3.3, §3.4) : versions, prestations, budgets,
+ * lignes de charge, coûts hors équipe budgétés.
+ *
+ * Une prestation (ou un coût hors équipe) est « présente » dans une version
+ * quand elle y a un budget. Seul le brouillon est modifiable.
+ */
+import type { Transaction } from '@electric-sql/pglite'
+import type { ExtraCostLine, VersionContent } from '../domain/planTable'
+import { lineKey } from '../domain/planTable'
+import { select, writeTx } from './sql'
+
+export type PlanVersion = {
+  id: string
+  project_id: string
+  number: number
+  status: 'draft' | 'saved'
+  saved_at: string | null
+  label: string
+}
+
+export type PrestationInfo = { id: string; phase_id: string; label: string; sort_order: number }
+
+export function listVersions(projectId: string): Promise<PlanVersion[]> {
+  return select<PlanVersion>(
+    `select id, project_id, number, status, saved_at::text as saved_at, label
+     from plan_version where project_id = $1 order by number`,
+    [projectId],
+  )
+}
+
+/** Toutes les prestations du projet (non versionnées). */
+export function listPrestations(projectId: string): Promise<PrestationInfo[]> {
+  return select<PrestationInfo>(
+    `select id, phase_id, label, sort_order from prestation where project_id = $1 order by sort_order, label`,
+    [projectId],
+  )
+}
+
+export async function getVersionContent(versionId: string): Promise<VersionContent> {
+  const [budgets, lines, extra] = await Promise.all([
+    select<{ prestation_id: string; amount: number }>(
+      `select prestation_id, amount::float8 as amount from prestation_budget where version_id = $1`,
+      [versionId],
+    ),
+    select<{ prestation_id: string; role_id: string; days: number }>(
+      `select prestation_id, role_id, days::float8 as days from load_line where version_id = $1`,
+      [versionId],
+    ),
+    select<ExtraCostLine>(
+      `select e.id, e.prestation_id, e.label, e.category, b.amount::float8 as amount
+       from extra_cost_budget b join extra_cost e on e.id = b.extra_cost_id
+       where b.version_id = $1 order by e.label`,
+      [versionId],
+    ),
+  ])
+  return {
+    budgets: new Map(budgets.map((b) => [b.prestation_id, b.amount])),
+    lines: new Map(lines.map((l) => [lineKey(l.prestation_id, l.role_id), l.days])),
+    extraCosts: extra,
+  }
+}
+
+/** Refuse toute écriture sur une version enregistrée. */
+async function assertDraft(tx: Transaction, versionId: string): Promise<void> {
+  const { rows } = await tx.query<{ status: string }>(`select status from plan_version where id = $1`, [versionId])
+  if (rows[0]?.status !== 'draft') throw new Error('Version enregistrée : elle n’est plus modifiable.')
+}
+
+/** Marque « à refaire » la répartition phase × rôle du brouillon (lignes changées). */
+async function markStale(tx: Transaction, versionId: string, prestationId: string, roleId?: string) {
+  await tx.query(
+    `update plan_allocation set status = 'stale', updated_at = now()
+     where version_id = $1 and phase_id = (select phase_id from prestation where id = $2)
+       and ($3::uuid is null or role_id = $3)`,
+    [versionId, prestationId, roleId ?? null],
+  )
+}
+
+// ───────────── Versions ─────────────
+
+/** « Nouvelle version » : brouillon copié de la dernière version enregistrée (décision 4). */
+export function createDraftVersion(projectId: string): Promise<string> {
+  return writeTx(async (tx) => {
+    const { rows: drafts } = await tx.query(`select 1 from plan_version where project_id = $1 and status = 'draft'`, [
+      projectId,
+    ])
+    if (drafts.length) throw new Error('Un brouillon existe déjà.')
+    const { rows } = await tx.query<{ id: string; number: number }>(
+      `select id, number from plan_version where project_id = $1 order by number desc limit 1`,
+      [projectId],
+    )
+    const ref = rows[0]
+    const { rows: created } = await tx.query<{ id: string }>(
+      `insert into plan_version (project_id, number, status) values ($1, $2, 'draft') returning id`,
+      [projectId, (ref?.number ?? 0) + 1],
+    )
+    const id = created[0].id
+    if (ref) {
+      const copies = [
+        `insert into prestation_budget (version_id, prestation_id, amount)
+         select $2, prestation_id, amount from prestation_budget where version_id = $1`,
+        `insert into load_line (version_id, prestation_id, role_id, days)
+         select $2, prestation_id, role_id, days from load_line where version_id = $1`,
+        `insert into extra_cost_budget (version_id, extra_cost_id, amount)
+         select $2, extra_cost_id, amount from extra_cost_budget where version_id = $1`,
+        `insert into plan_allocation (version_id, phase_id, role_id, status, strategy)
+         select $2, phase_id, role_id, status, strategy from plan_allocation where version_id = $1`,
+        `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
+         select $2, prestation_id, generic_resource_id, date, days from planned_load where version_id = $1`,
+      ]
+      for (const sql of copies) await tx.query(sql, [ref.id, id])
+    }
+    return id
+  })
+}
+
+/** « Enregistrer la version » : le brouillon devient la version de référence. */
+export function saveVersion(versionId: string, label: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    await tx.query(`update plan_version set status = 'saved', saved_at = now(), label = $2 where id = $1`, [
+      versionId,
+      label.trim(),
+    ])
+  })
+}
+
+export function setVersionLabel(versionId: string, label: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await tx.query(`update plan_version set label = $2 where id = $1`, [versionId, label.trim()])
+  })
+}
+
+/**
+ * Abandonne le brouillon (seulement s'il existe une version enregistrée).
+ * Les prestations et coûts créés dans ce brouillon seulement sont supprimés.
+ */
+export function discardDraft(versionId: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    const { rows } = await tx.query<{ project_id: string }>(
+      `select project_id from plan_version v where id = $1
+         and exists (select 1 from plan_version s where s.project_id = v.project_id and s.status = 'saved')`,
+      [versionId],
+    )
+    if (!rows[0]) throw new Error('Aucune version enregistrée : le brouillon ne peut pas être abandonné.')
+    await tx.query(`delete from plan_version where id = $1`, [versionId])
+    await purgeOrphans(tx, rows[0].project_id)
+  })
+}
+
+/** Supprime prestations et coûts hors équipe présents dans aucune version et sans staffing ni réalisé. */
+async function purgeOrphans(tx: Transaction, projectId: string) {
+  await tx.query(
+    `delete from extra_cost e using prestation p
+     where e.prestation_id = p.id and p.project_id = $1
+       and not exists (select 1 from extra_cost_budget b where b.extra_cost_id = e.id)
+       and not exists (select 1 from extra_cost_actual a where a.extra_cost_id = e.id)`,
+    [projectId],
+  )
+  await tx.query(
+    `delete from prestation p where p.project_id = $1
+       and not exists (select 1 from prestation_budget b where b.prestation_id = p.id)
+       and not exists (select 1 from staffed_load s where s.prestation_id = p.id)
+       and not exists (select 1 from actual_load a where a.prestation_id = p.id)
+       and not exists (select 1 from extra_cost e where e.prestation_id = p.id)`,
+    [projectId],
+  )
+}
+
+// ───────────── Prestations et budgets ─────────────
+
+export function addPrestation(versionId: string, phaseId: string, label: string): Promise<string> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    const { rows } = await tx.query<{ id: string }>(
+      `insert into prestation (project_id, phase_id, label, sort_order)
+       select project_id, $2, $3, coalesce((select max(sort_order) from prestation where phase_id = $2), 0) + 1
+       from plan_version where id = $1 returning id`,
+      [versionId, phaseId, label.trim()],
+    )
+    await tx.query(`insert into prestation_budget (version_id, prestation_id, amount) values ($1, $2, 0)`, [
+      versionId,
+      rows[0].id,
+    ])
+    return rows[0].id
+  })
+}
+
+/** Libellé et phase d'une prestation (non versionnés : valent pour toutes les versions). */
+export function updatePrestation(
+  versionId: string,
+  id: string,
+  patch: { label?: string; phase_id?: string },
+): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    if (patch.phase_id) await markStale(tx, versionId, id)
+    await tx.query(`update prestation set label = coalesce($2, label), phase_id = coalesce($3, phase_id) where id = $1`, [
+      id,
+      patch.label?.trim() ?? null,
+      patch.phase_id ?? null,
+    ])
+    if (patch.phase_id) await markStale(tx, versionId, id)
+  })
+}
+
+export function movePrestation(versionId: string, id: string, direction: -1 | 1): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    const { rows } = await tx.query<{ id: string }>(
+      `select id from prestation where phase_id = (select phase_id from prestation where id = $1)
+       order by sort_order, label`,
+      [id],
+    )
+    const i = rows.findIndex((r) => r.id === id)
+    const j = i + direction
+    if (i < 0 || j < 0 || j >= rows.length) return
+    ;[rows[i], rows[j]] = [rows[j], rows[i]]
+    for (let k = 0; k < rows.length; k++) {
+      await tx.query(`update prestation set sort_order = $2 where id = $1`, [rows[k].id, k + 1])
+    }
+  })
+}
+
+export function setPrestationBudget(versionId: string, prestationId: string, amount: number): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    await tx.query(
+      `insert into prestation_budget (version_id, prestation_id, amount) values ($1, $2, $3)
+       on conflict (version_id, prestation_id) do update set amount = excluded.amount`,
+      [versionId, prestationId, amount],
+    )
+  })
+}
+
+/** Retire la prestation de la version (budget, lignes, coûts) ; la supprime si elle n'est plus utilisée nulle part. */
+export function removePrestationFromVersion(versionId: string, prestationId: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    await markStale(tx, versionId, prestationId)
+    await tx.query(`delete from load_line where version_id = $1 and prestation_id = $2`, [versionId, prestationId])
+    await tx.query(`delete from planned_load where version_id = $1 and prestation_id = $2`, [versionId, prestationId])
+    await tx.query(
+      `delete from extra_cost_budget where version_id = $1
+         and extra_cost_id in (select id from extra_cost where prestation_id = $2)`,
+      [versionId, prestationId],
+    )
+    await tx.query(`delete from prestation_budget where version_id = $1 and prestation_id = $2`, [
+      versionId,
+      prestationId,
+    ])
+    const { rows } = await tx.query<{ project_id: string }>(`select project_id from prestation where id = $1`, [
+      prestationId,
+    ])
+    if (rows[0]) await purgeOrphans(tx, rows[0].project_id)
+  })
+}
+
+// ───────────── Lignes de charge ─────────────
+
+/** « 25 j de Dev sur la prestation X » ; 0 supprime la ligne. */
+export function setLoadLine(versionId: string, prestationId: string, roleId: string, days: number): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    if (days <= 0) {
+      await tx.query(`delete from load_line where version_id = $1 and prestation_id = $2 and role_id = $3`, [
+        versionId,
+        prestationId,
+        roleId,
+      ])
+    } else {
+      await tx.query(
+        `insert into load_line (version_id, prestation_id, role_id, days) values ($1, $2, $3, $4)
+         on conflict (version_id, prestation_id, role_id) do update set days = excluded.days`,
+        [versionId, prestationId, roleId, days],
+      )
+    }
+    await markStale(tx, versionId, prestationId, roleId)
+  })
+}
+
+// ───────────── Coûts hors équipe budgétés ─────────────
+
+export function addExtraCost(versionId: string, prestationId: string, label: string, category: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    const { rows } = await tx.query<{ id: string }>(
+      `insert into extra_cost (prestation_id, label, category) values ($1, $2, $3) returning id`,
+      [prestationId, label.trim(), category.trim()],
+    )
+    await tx.query(`insert into extra_cost_budget (version_id, extra_cost_id, amount) values ($1, $2, 0)`, [
+      versionId,
+      rows[0].id,
+    ])
+  })
+}
+
+export function updateExtraCost(
+  versionId: string,
+  id: string,
+  patch: { label?: string; category?: string; amount?: number },
+): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    await tx.query(`update extra_cost set label = coalesce($2, label), category = coalesce($3, category) where id = $1`, [
+      id,
+      patch.label?.trim() ?? null,
+      patch.category?.trim() ?? null,
+    ])
+    if (patch.amount !== undefined) {
+      await tx.query(
+        `insert into extra_cost_budget (version_id, extra_cost_id, amount) values ($1, $2, $3)
+         on conflict (version_id, extra_cost_id) do update set amount = excluded.amount`,
+        [versionId, id, patch.amount],
+      )
+    }
+  })
+}
+
+export function removeExtraCostFromVersion(versionId: string, id: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertDraft(tx, versionId)
+    await tx.query(`delete from extra_cost_budget where version_id = $1 and extra_cost_id = $2`, [versionId, id])
+    const { rows } = await tx.query<{ project_id: string }>(
+      `select p.project_id from extra_cost e join prestation p on p.id = e.prestation_id where e.id = $1`,
+      [id],
+    )
+    if (rows[0]) await purgeOrphans(tx, rows[0].project_id)
+  })
+}

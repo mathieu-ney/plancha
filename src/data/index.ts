@@ -14,6 +14,7 @@ import { notifyChange } from './events'
 export * from './types'
 export * from './referential'
 export * from './projects'
+export * from './plan'
 export { onDataChange } from './events'
 export { friendlyError } from './sql'
 

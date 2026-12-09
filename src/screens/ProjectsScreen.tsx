@@ -34,7 +34,7 @@ export function ProjectsScreen() {
       )}
       <div className="project-list">
         {projects?.map((p) => (
-          <a key={p.id} className="card project-card" href={`#/p/${p.id}/parametres`}>
+          <a key={p.id} className="card project-card" href={`#/p/${p.id}/plan`}>
             <h2>{p.name}</h2>
             <div className="meta">
               {fmtLong(p.start_date)} → {fmtLong(p.end_date)}
