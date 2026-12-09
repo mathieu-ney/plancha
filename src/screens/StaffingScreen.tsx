@@ -1,5 +1,4 @@
 import { Fragment, useMemo, useState, type MouseEvent } from 'react'
-import { createPortal } from 'react-dom'
 import {
   assignGeneric,
   getProjectSettings,
@@ -23,6 +22,7 @@ import { parseNum, showToast } from '../ui/actions'
 import { CalendarHead, CalendarNav } from '../ui/calendar'
 import { dayClass as dayClassOf, defaultRepeatUntil, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
+import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
 import { friendlyError } from '../data'
 import { useQuery } from '../ui/hooks'
@@ -838,75 +838,46 @@ function PhaseStatus({
   phases: { phase: Phase; plan: number; staffed: number }[]
   onGo: (ph: Phase) => void
 }) {
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   if (phases.length === 0) return null
   const gaps = phases.filter((p) => Math.abs(p.staffed - p.plan) > 0.001)
   const line = (p: (typeof phases)[number]) => `${p.phase.name} : ${fmtNum(p.staffed)} / ${fmtNum(p.plan)} j staffés`
   const gapText = (p: (typeof phases)[number]) => `${p.staffed > p.plan ? '+' : '−'}${fmtNum(Math.abs(p.staffed - p.plan))} j`
-  const stop = (e: MouseEvent) => e.stopPropagation()
   if (gaps.length === 0)
+    return <StatusPill tone="ok" label="✓" title={`Toutes les phases sont staffées comme au plan\n${phases.map(line).join('\n')}`} />
+  if (gaps.length === 1)
     return (
-      <span className="phase-status ok" title={`Toutes les phases sont staffées comme au plan\n${phases.map(line).join('\n')}`}>
-        ✓
-      </span>
+      <StatusPill
+        tone="off"
+        label={`${gaps[0].phase.name} ${gapText(gaps[0])}`}
+        title={`${line(gaps[0])} · cliquer pour afficher la phase`}
+        onClick={() => onGo(gaps[0].phase)}
+      />
     )
-  if (gaps.length === 1) {
-    const p = gaps[0]
-    return (
-      <button
-        type="button"
-        className="phase-status off"
-        title={`${line(p)} · cliquer pour afficher la phase`}
-        onClick={(e) => {
-          stop(e)
-          onGo(p.phase)
-        }}
-      >
-        {p.phase.name} {gapText(p)}
-      </button>
-    )
-  }
   return (
-    <>
-      <button
-        type="button"
-        className="phase-status off"
-        title={gaps.map(line).join('\n')}
-        aria-expanded={!!menu}
-        onClick={(e) => {
-          stop(e)
-          const r = e.currentTarget.getBoundingClientRect()
-          setMenu(menu ? null : { x: r.left, y: r.bottom + 4 })
-        }}
-      >
-        {gaps.length} phases à compléter ▾
-      </button>
-      {menu &&
-        createPortal(
-        <>
-          <span className="phase-menu-backdrop" onClick={(e) => (stop(e), setMenu(null))} />
-          <span className="phase-menu" style={{ left: menu.x, top: menu.y }} role="menu" onClick={stop}>
-            {gaps.map((p) => (
-              <button
-                key={p.phase.id}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenu(null)
-                  onGo(p.phase)
-                }}
-              >
-                <span>{p.phase.name}</span>
-                <span className="muted">
-                  {fmtNum(p.staffed)} / {fmtNum(p.plan)} j
-                </span>
-                <span className={`gap-pill ${p.staffed > p.plan ? 'up' : 'dn'}`}>{gapText(p)}</span>
-              </button>
-            ))}
-          </span>
-        </>,
-        document.body,
-      )}
-    </>
+    <StatusPill
+      tone="off"
+      label={`${gaps.length} phases à compléter`}
+      title={gaps.map(line).join('\n')}
+      menu={(close) =>
+        gaps.map((p) => (
+          <button
+            key={p.phase.id}
+            type="button"
+            role="menuitem"
+            className="phase-menu-item"
+            onClick={() => {
+              close()
+              onGo(p.phase)
+            }}
+          >
+            <span>{p.phase.name}</span>
+            <span className="muted">
+              {fmtNum(p.staffed)} / {fmtNum(p.plan)} j
+            </span>
+            <span className={`gap-pill ${p.staffed > p.plan ? 'up' : 'dn'}`}>{gapText(p)}</span>
+          </button>
+        ))
+      }
+    />
   )
 }

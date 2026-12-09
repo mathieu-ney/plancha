@@ -190,9 +190,9 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 
 /* Calendrier annuel des fériés */
 .holidays { columns: 2; column-gap: 24px; }
-.holiday { display: flex; align-items: center; gap: 8px; padding: 2px 0; break-inside: avoid; }
-.holiday .d { width: 92px; color: var(--text-2); }
-.holiday.removed .label { text-decoration: line-through; color: var(--text-3); }
+.holidays .holiday { display: flex; align-items: center; gap: 8px; padding: 2px 0; break-inside: avoid; }
+.holidays .holiday .d { width: 92px; color: var(--text-2); }
+.holidays .holiday.removed .label { text-decoration: line-through; color: var(--text-3); }
 
 /* ───────── Plan de charge ───────── */
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--surface); }
@@ -604,17 +604,21 @@ button.phase-status.off:hover { background: #ffe3cf; }
   position: fixed; z-index: 21; display: flex; flex-direction: column; min-width: 260px; padding: 4px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
 }
-.phase-menu button {
+.phase-menu-item {
   display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 6px 8px; border: 0; border-radius: 6px;
   background: none; cursor: pointer; font-size: 12px; font-weight: 500; text-align: left; color: var(--text);
 }
-.phase-menu button:hover { background: var(--surface-2); }
+.phase-menu-item:hover { background: var(--surface-2); }
 
-/* Plan de charge · Calendrier : ligne de répartition par phase */
-table.cal tr.pair-row td { text-align: left; padding: 2px 8px 4px 248px; background: transparent; position: relative; }
-.pairs { display: flex; flex-wrap: wrap; gap: 4px 16px; position: sticky; left: 248px; }
-.pair { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); }
-.pair .off { color: var(--warn-ink); background: var(--warn-soft); border-radius: 10px; padding: 1px 7px; font-weight: 600; }
 table.cal tr.role-row th.sticky .role-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 table.cal tr.role-row th.sticky .role-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .role-head .phase-status { flex: none; margin-left: auto; }
+.phase-status.accent { background: var(--accent-soft); color: var(--accent-ink); }
+button.phase-status.ok, button.phase-status.accent { cursor: pointer; }
+button.phase-status.ok:hover { background: #d3eedb; }
+button.phase-status.accent:hover { background: #e2e5ff; }
+.phase-menu-head { padding: 4px 8px 6px; font-size: 11px; font-weight: 600; color: var(--text-2); }
+.phase-menu-row { display: grid; grid-template-columns: minmax(120px, 1fr) auto auto; gap: 10px; align-items: center; padding: 4px 8px; border-radius: 6px; font-size: 12px; }
+.phase-menu-row.with-actions { grid-template-columns: minmax(120px, 1fr) auto auto auto auto; }
+.phase-menu-row:hover { background: var(--surface-2); }
+.phase-menu-row .link { text-align: left; font-weight: 600; }

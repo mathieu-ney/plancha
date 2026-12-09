@@ -23,6 +23,7 @@ import { act, confirmAction, parseNum, showToast } from '../ui/actions'
 import { CalendarHead, CalendarNav } from '../ui/calendar'
 import { dayClass as dayClassOf, defaultRepeatUntil, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
+import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
 import { Field } from '../ui/components'
 
@@ -227,9 +228,37 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
                 <Fragment key={role.id}>
                   <tr className="role-row">
                     <th className="sticky selectable" onClick={(e) => sel.selectRow(`r:${role.id}`, e)}>
-                      <strong>{role.code}</strong> <span className="muted">{role.label}</span>
-                      <span className="strategy" title={STRATEGIES.find((s) => s.value === strategy)?.hint}>
-                        {STRATEGIES.find((s) => s.value === strategy)?.label}
+                      <span className="role-head">
+                        <span className="role-name" title={`${role.label} · répartition : ${STRATEGIES.find((s) => s.value === strategy)?.label ?? ''}`}>
+                          <strong>{role.code}</strong> <span className="muted">{role.label}</span>
+                        </span>
+                        <SpreadStatus
+                          phases={rolePhases.map((ph) => {
+                            const k = `${ph.id}|${role.id}`
+                            return {
+                              phase: ph,
+                              status: status(ph.id, role.id)?.status,
+                              line: pairs.lines.get(k) ?? 0,
+                              planned: pairs.planned.get(k) ?? 0,
+                            }
+                          })}
+                          strategy={STRATEGIES.find((s) => s.value === strategy)?.label}
+                          editable={editable}
+                          onGo={(ph) => setStart(mondayOf(ph.start_date))}
+                          onSpread={(ph, planned, st) => {
+                            if (
+                              st &&
+                              planned > 0 &&
+                              !confirmAction(`Répartir ${role.code} sur ${ph.name} ? Les charges planifiées de ce couple (retouches comprises) seront remplacées.`)
+                            )
+                              return
+                            void act(spreadPhaseRole(version.id, ph.id, role.id).then(() => undefined), `${role.code} · ${ph.name} réparti.`)
+                          }}
+                          onReset={(ph) =>
+                            confirmAction(`Effacer la charge planifiée de ${role.code} sur ${ph.name} pour la saisir à la main ?`) &&
+                            act(resetPhaseRole(version.id, ph.id, role.id))
+                          }
+                        />
                       </span>
                     </th>
                     {days.map((d) => {
@@ -241,70 +270,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
                         </td>
                       )
                     })}
-                  </tr>
-                  <tr className="pair-row">
-                    <td colSpan={days.length + 1}>
-                      <div className="pairs">
-                        {rolePhases.map((ph) => {
-                          const k = `${ph.id}|${role.id}`
-                          const st = status(ph.id, role.id)?.status
-                          const line = pairs.lines.get(k) ?? 0
-                          const planned = pairs.planned.get(k) ?? 0
-                          const off = Math.abs(planned - line) > 0.001
-                          const chip =
-                            st === 'auto'
-                              ? { cls: 'ok', txt: 'réparti' }
-                              : st === 'manual'
-                                ? { cls: 'accent', txt: 'retouché à la main' }
-                                : st === 'stale'
-                                  ? { cls: 'warn', txt: 'à refaire' }
-                                  : { cls: 'warn', txt: 'à répartir' }
-                          return (
-                            <span key={ph.id} className="pair">
-                              <button type="button" className="link" onClick={() => setStart(mondayOf(ph.start_date))}>
-                                {ph.name}
-                              </button>
-                              <span className={off ? 'off' : ''} title={`Planifié ${fmtNum(planned)} j / lignes de charge ${fmtNum(line)} j`}>
-                                {fmtNum(planned)} / {fmtNum(line)} j
-                              </span>
-                              <span className={`chip ${chip.cls}`}>{chip.txt}</span>
-                              {editable && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="btn ghost small"
-                                    onClick={() => {
-                                      if (
-                                        st &&
-                                        planned > 0 &&
-                                        !confirmAction(
-                                          `Répartir ${role.code} sur ${ph.name} ? Les charges planifiées de ce couple (retouches comprises) seront remplacées.`,
-                                        )
-                                      )
-                                        return
-                                      void act(spreadPhaseRole(version.id, ph.id, role.id).then(() => undefined), `${role.code} · ${ph.name} réparti.`)
-                                    }}
-                                  >
-                                    Répartir
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn ghost small"
-                                    disabled={planned === 0}
-                                    onClick={() =>
-                                      confirmAction(`Effacer la charge planifiée de ${role.code} sur ${ph.name} pour la saisir à la main ?`) &&
-                                      act(resetPhaseRole(version.id, ph.id, role.id))
-                                    }
-                                  >
-                                    Réinitialiser
-                                  </button>
-                                </>
-                              )}
-                            </span>
-                          )
-                        })}
-                      </div>
-                    </td>
                   </tr>
                   {resources.map((res) => (
                     <tr key={res.id} className="res-row">
@@ -441,3 +406,107 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
   )
 }
 
+
+type Phase = ProjectSettings['phases'][number]
+type SpreadState = 'auto' | 'manual' | 'stale' | undefined
+type PhaseSpread = { phase: Phase; status: SpreadState; line: number; planned: number }
+
+const SPREAD_CHIP: Record<'auto' | 'manual' | 'stale' | 'todo', { cls: string; txt: string }> = {
+  auto: { cls: 'ok', txt: 'réparti' },
+  manual: { cls: 'accent', txt: 'retouché à la main' },
+  stale: { cls: 'warn', txt: 'à refaire' },
+  todo: { cls: 'warn', txt: 'à répartir' },
+}
+
+/**
+ * Répartition par phase d'un rôle, dans l'en-tête du rôle : « ✓ » si tout est réparti,
+ * sinon la phase à traiter (ou « N phases à traiter »). Un clic ouvre le détail par phase,
+ * avec Répartir / Réinitialiser sur un brouillon.
+ */
+function SpreadStatus({
+  phases,
+  strategy,
+  editable,
+  onGo,
+  onSpread,
+  onReset,
+}: {
+  phases: PhaseSpread[]
+  strategy: string | undefined
+  editable: boolean
+  onGo: (ph: Phase) => void
+  onSpread: (ph: Phase, planned: number, st: SpreadState) => void
+  onReset: (ph: Phase) => void
+}) {
+  if (phases.length === 0) return null
+  const off = (p: PhaseSpread) => Math.abs(p.planned - p.line) > 0.001
+  const state = (p: PhaseSpread) => p.status ?? 'todo'
+  const issue = (p: PhaseSpread) => state(p) === 'stale' || state(p) === 'todo' || off(p)
+  const issues = phases.filter(issue)
+  const manual = phases.some((p) => p.status === 'manual')
+  const describe = (p: PhaseSpread) => `${p.phase.name} : ${fmtNum(p.planned)} / ${fmtNum(p.line)} j · ${SPREAD_CHIP[state(p)].txt}`
+  const what = (p: PhaseSpread) =>
+    state(p) === 'stale' || state(p) === 'todo'
+      ? SPREAD_CHIP[state(p)].txt
+      : `${p.planned > p.line ? '+' : '−'}${fmtNum(Math.abs(p.planned - p.line))} j`
+  const label =
+    issues.length === 0 ? (manual ? '✓ retouché' : '✓') : issues.length === 1 ? `${issues[0].phase.name} · ${what(issues[0])}` : `${issues.length} phases à traiter`
+  return (
+    <StatusPill
+      tone={issues.length ? 'off' : manual ? 'accent' : 'ok'}
+      label={label}
+      title={[`Répartition : ${strategy ?? '—'}`, ...phases.map(describe)].join('\n')}
+      menu={(close) => (
+        <>
+          <span className="phase-menu-head">Répartition · {strategy ?? '—'}</span>
+          {phases.map((p) => {
+            const chip = SPREAD_CHIP[state(p)]
+            return (
+              <span key={p.phase.id} className={`phase-menu-row ${editable ? 'with-actions' : ''}`}>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    close()
+                    onGo(p.phase)
+                  }}
+                >
+                  {p.phase.name}
+                </button>
+                <span className={off(p) ? 'gap-pill dn' : 'muted'} title={`Planifié ${fmtNum(p.planned)} j / lignes de charge ${fmtNum(p.line)} j`}>
+                  {fmtNum(p.planned)} / {fmtNum(p.line)} j
+                </span>
+                <span className={`chip ${chip.cls}`}>{chip.txt}</span>
+                {editable && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn ghost small"
+                      onClick={() => {
+                        close()
+                        onSpread(p.phase, p.planned, p.status)
+                      }}
+                    >
+                      Répartir
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost small"
+                      disabled={p.planned === 0}
+                      onClick={() => {
+                        close()
+                        onReset(p.phase)
+                      }}
+                    >
+                      Réinitialiser
+                    </button>
+                  </>
+                )}
+              </span>
+            )
+          })}
+        </>
+      )}
+    />
+  )
+}
