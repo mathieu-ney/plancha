@@ -85,7 +85,9 @@ export function getDb(): Promise<PGlite> {
   dbPromise ??= owned.then(async () => {
     // Après une reprise, laisser à l'ancien onglet le temps de fermer sa base.
     if (tookOver) await new Promise((r) => setTimeout(r, 400))
-    const db = await PGlite.create(DATA_DIR)
+    // Synchronisation IndexedDB en arrière-plan : sinon chaque requête attend l'écriture disque (≈ 40 ms) et
+    // un rechargement d'écran après saisie prenait près de 2 s.
+    const db = await PGlite.create(DATA_DIR, { relaxedDurability: true })
     await runMigrations(db)
     return db
   })
