@@ -1,0 +1,351 @@
+/**
+ * Plan de charge détaillé (SPEC §3.4, §4.2) : ressources génériques, charge
+ * planifiée par jour, répartition automatique, réinitialisation et retouches.
+ */
+import type { Transaction } from '@electric-sql/pglite'
+import { allocate, spreadAbsence, type Strategy } from '../domain/allocation'
+import { isWeekend, type IsoDate } from '../domain/dates'
+import { holidaySet, workingDays } from '../domain/holidays'
+import { imputeEdit } from '../domain/imputation'
+import { select, writeTx } from './sql'
+
+export type GenericResource = {
+  id: string
+  role_id: string
+  rank: number
+  label: string
+  absence_days: number
+}
+
+export type PlannedLoad = { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }
+
+export type AllocationState = {
+  phase_id: string
+  role_id: string
+  status: 'auto' | 'manual' | 'stale'
+  strategy: Strategy | null
+}
+
+export type PlanCalendarData = {
+  resources: GenericResource[]
+  loads: PlannedLoad[]
+  allocations: AllocationState[]
+}
+
+export async function getPlanCalendar(projectId: string, versionId: string): Promise<PlanCalendarData> {
+  const [resources, loads, allocations] = await Promise.all([
+    select<GenericResource>(
+      `select g.id, g.role_id, g.rank, g.label, g.absence_days::float8 as absence_days
+       from generic_resource g join role r on r.id = g.role_id
+       where g.project_id = $1 order by r.sort_order, g.rank`,
+      [projectId],
+    ),
+    select<PlannedLoad>(
+      `select prestation_id, generic_resource_id, date::text as date, days::float8 as days
+       from planned_load where version_id = $1`,
+      [versionId],
+    ),
+    select<AllocationState>(
+      `select phase_id, role_id, status, strategy from plan_allocation where version_id = $1`,
+      [versionId],
+    ),
+  ])
+  return { resources, loads, allocations }
+}
+
+// ───────────── Contexte commun ─────────────
+
+type Ctx = {
+  projectId: string
+  status: 'draft' | 'saved'
+  holidays: Set<IsoDate>
+  projectDays: IsoDate[]
+}
+
+async function context(tx: Transaction, versionId: string, allowSaved = false): Promise<Ctx> {
+  const { rows } = await tx.query<{ project_id: string; status: 'draft' | 'saved'; s: string; e: string }>(
+    `select v.project_id, v.status, p.start_date::text as s, p.end_date::text as e
+     from plan_version v join project p on p.id = v.project_id where v.id = $1`,
+    [versionId],
+  )
+  const v = rows[0]
+  if (!v) throw new Error('Version introuvable.')
+  if (v.status !== 'draft' && !allowSaved) throw new Error('Version enregistrée : elle n’est plus modifiable.')
+  const { rows: ov } = await tx.query<{ date: string; kind: 'added' | 'removed'; label: string }>(
+    `select date::text as date, kind, label from holiday_override`,
+  )
+  const holidays = holidaySet(v.s, v.e, ov)
+  return { projectId: v.project_id, status: v.status, holidays, projectDays: workingDays(v.s, v.e, holidays) }
+}
+
+async function setAllocationStatus(
+  tx: Transaction,
+  versionId: string,
+  phaseId: string,
+  roleId: string,
+  status: 'auto' | 'manual',
+  strategy: Strategy | null,
+) {
+  await tx.query(
+    `insert into plan_allocation (version_id, phase_id, role_id, status, strategy) values ($1, $2, $3, $4, $5)
+     on conflict (version_id, phase_id, role_id)
+     do update set status = excluded.status, strategy = coalesce(excluded.strategy, plan_allocation.strategy), updated_at = now()`,
+    [versionId, phaseId, roleId, status, strategy],
+  )
+}
+
+/** Efface la charge planifiée d'un couple phase × rôle (prestations de la phase, ressources du rôle). */
+async function clearPair(tx: Transaction, versionId: string, phaseId: string, roleId: string) {
+  await tx.query(
+    `delete from planned_load pl using prestation p, generic_resource g
+     where pl.version_id = $1 and pl.prestation_id = p.id and p.phase_id = $2
+       and pl.generic_resource_id = g.id and g.role_id = $3`,
+    [versionId, phaseId, roleId],
+  )
+}
+
+// ───────────── Répartir / Réinitialiser ─────────────
+
+export type SpreadResult = { resourceCount: number; days: number }
+
+async function spreadInTx(
+  tx: Transaction,
+  versionId: string,
+  phaseId: string,
+  roleId: string,
+  allowSaved = false,
+): Promise<SpreadResult> {
+  const ctx = await context(tx, versionId, allowSaved)
+  const { rows: ph } = await tx.query<{ s: string; e: string }>(
+    `select start_date::text as s, end_date::text as e from phase where id = $1`,
+    [phaseId],
+  )
+  const { rows: pr } = await tx.query<{ strategy: Strategy; label: string }>(
+    `select pr.strategy, r.label from project_role pr join role r on r.id = pr.role_id
+     where pr.project_id = $1 and pr.role_id = $2`,
+    [ctx.projectId, roleId],
+  )
+  if (!ph[0] || !pr[0]) throw new Error('Phase ou rôle introuvable.')
+  const { rows: lines } = await tx.query<{ prestation_id: string; days: number }>(
+    `select l.prestation_id, l.days::float8 as days from load_line l join prestation p on p.id = l.prestation_id
+     where l.version_id = $1 and p.phase_id = $2 and l.role_id = $3 order by p.sort_order, p.label`,
+    [versionId, phaseId, roleId],
+  )
+  const { rows: existing } = await tx.query<{ id: string; rank: number; absence_days: number }>(
+    `select id, rank, absence_days::float8 as absence_days from generic_resource
+     where project_id = $1 and role_id = $2 order by rank`,
+    [ctx.projectId, roleId],
+  )
+
+  const absences = new Map(
+    existing.filter((g) => g.absence_days > 0).map((g) => [g.rank, spreadAbsence(g.absence_days, ctx.projectDays)]),
+  )
+  const result = allocate({
+    strategy: pr[0].strategy,
+    workingDays: workingDays(ph[0].s, ph[0].e, ctx.holidays),
+    lines: lines.map((l) => ({ prestationId: l.prestation_id, days: l.days })),
+    absences,
+  })
+  if (!result.ok) throw new Error(result.error)
+
+  // Ressources génériques communes aux phases : on crée seulement les rangs manquants.
+  const idByRank = new Map(existing.map((g) => [g.rank, g.id]))
+  for (let rank = 1; rank <= result.resourceCount; rank++) {
+    if (idByRank.has(rank)) continue
+    const { rows } = await tx.query<{ id: string }>(
+      `insert into generic_resource (project_id, role_id, rank, label) values ($1, $2, $3, $4) returning id`,
+      [ctx.projectId, roleId, rank, `${pr[0].label} ${rank}`],
+    )
+    idByRank.set(rank, rows[0].id)
+  }
+
+  await clearPair(tx, versionId, phaseId, roleId)
+  if (result.cells.length) {
+    await tx.query(
+      `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
+       select $1, unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::date[]), unnest($5::numeric[])`,
+      [
+        versionId,
+        result.cells.map((c) => c.prestationId),
+        result.cells.map((c) => idByRank.get(c.rank)),
+        result.cells.map((c) => c.date),
+        result.cells.map((c) => c.days),
+      ],
+    )
+  }
+  await setAllocationStatus(tx, versionId, phaseId, roleId, 'auto', pr[0].strategy)
+  return { resourceCount: result.resourceCount, days: lines.reduce((s, l) => s + l.days, 0) }
+}
+
+/** « Répartir » un couple phase × rôle du brouillon (écrase ses charges planifiées, décision 3). */
+export function spreadPhaseRole(versionId: string, phaseId: string, roleId: string): Promise<SpreadResult> {
+  return writeTx((tx) => spreadInTx(tx, versionId, phaseId, roleId))
+}
+
+/** Couples phase × rôle portant des lignes de charge, avec leur état de répartition. */
+async function pairsOf(tx: Transaction, versionId: string) {
+  const { rows } = await tx.query<{ phase_id: string; role_id: string; status: string | null }>(
+    `select distinct p.phase_id, l.role_id, a.status
+     from load_line l join prestation p on p.id = l.prestation_id
+     left join plan_allocation a on a.version_id = l.version_id and a.phase_id = p.phase_id and a.role_id = l.role_id
+     where l.version_id = $1`,
+    [versionId],
+  )
+  return rows
+}
+
+/**
+ * Répartit tous les couples jamais répartis ou « à refaire » (les retouches
+ * manuelles sont conservées). Renvoie les erreurs éventuelles par couple.
+ */
+export function spreadPending(versionId: string): Promise<{ done: number; errors: string[] }> {
+  return writeTx(async (tx) => {
+    let done = 0
+    const errors: string[] = []
+    for (const p of await pairsOf(tx, versionId)) {
+      if (p.status === 'auto' || p.status === 'manual') continue
+      try {
+        await spreadInTx(tx, versionId, p.phase_id, p.role_id)
+        done++
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : String(e))
+      }
+    }
+    return { done, errors }
+  })
+}
+
+/** Données de démo : répartit toutes les versions, enregistrées comprises. Usage local. */
+export async function spreadAllVersionsForDemo(): Promise<void> {
+  await writeTx(async (tx) => {
+    const { rows } = await tx.query<{ id: string }>(`select id from plan_version order by project_id, number`)
+    for (const v of rows) {
+      for (const p of await pairsOf(tx, v.id)) await spreadInTx(tx, v.id, p.phase_id, p.role_id, true)
+    }
+  })
+}
+
+/** « Réinitialiser » : efface la charge planifiée du couple pour une saisie manuelle. */
+export function resetPhaseRole(versionId: string, phaseId: string, roleId: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await context(tx, versionId)
+    await clearPair(tx, versionId, phaseId, roleId)
+    await setAllocationStatus(tx, versionId, phaseId, roleId, 'manual', null)
+  })
+}
+
+// ───────────── Retouches à la main ─────────────
+
+const fmtQ = (q: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(Math.abs(q) / 4)
+
+/**
+ * Fixe la charge d'une ressource générique un jour donné. Sans filtre, la
+ * variation est imputée selon SPEC §4.2 ; avec un filtre, seule la part de
+ * cette prestation change. Renvoie la dernière imputation (« +0,25 → Lot 2 »).
+ */
+export function setPlannedCell(
+  versionId: string,
+  resourceId: string,
+  date: IsoDate,
+  days: number,
+  prestationFilter: string | null,
+): Promise<string> {
+  return writeTx(async (tx) => {
+    const ctx = await context(tx, versionId)
+    if (days < 0 || days > 1 || days * 4 !== Math.trunc(days * 4)) throw new Error('Charge au pas de 0,25 j, 1 j au plus.')
+    if (isWeekend(date) || ctx.holidays.has(date)) throw new Error('Jour non ouvré : aucune charge possible.')
+
+    const { rows: gr } = await tx.query<{ role_id: string }>(`select role_id from generic_resource where id = $1`, [
+      resourceId,
+    ])
+    const roleId = gr[0]?.role_id
+    if (!roleId) throw new Error('Ressource introuvable.')
+    const { rows: cell } = await tx.query<{ prestation_id: string; days: number }>(
+      `select prestation_id, days::float8 as days from planned_load
+       where version_id = $1 and generic_resource_id = $2 and date = $3`,
+      [versionId, resourceId, date],
+    )
+    const parts = new Map(cell.map((c) => [c.prestation_id, Math.round(c.days * 4)]))
+    const labels = new Map<string, string>()
+    let phaseId: string
+    let moves: Map<string, number>
+
+    if (prestationFilter) {
+      const { rows } = await tx.query<{ phase_id: string; label: string }>(
+        `select phase_id, label from prestation where id = $1`,
+        [prestationFilter],
+      )
+      phaseId = rows[0].phase_id
+      labels.set(prestationFilter, rows[0].label)
+      const others = [...parts].filter(([id]) => id !== prestationFilter).reduce((s, [, q]) => s + q, 0)
+      if (others + days * 4 > 4) throw new Error('Plus de 1 j ce jour-là pour cette ressource.')
+      moves = new Map([[prestationFilter, days * 4 - (parts.get(prestationFilter) ?? 0)]])
+      parts.set(prestationFilter, days * 4)
+    } else {
+      const { rows: ph } = await tx.query<{ id: string }>(
+        `select ph.id from phase ph join plan_version v on v.project_id = ph.project_id
+         where v.id = $1 and $2::date between ph.start_date and ph.end_date`,
+        [versionId, date],
+      )
+      if (!ph[0]) throw new Error('Ce jour n’appartient à aucune phase.')
+      phaseId = ph[0].id
+      const { rows: lines } = await tx.query<{ id: string; label: string; line: number; planned: number }>(
+        `select p.id, p.label, l.days::float8 as line,
+           coalesce((select sum(pl.days) from planned_load pl join generic_resource g on g.id = pl.generic_resource_id
+                     where pl.version_id = $1 and pl.prestation_id = p.id and g.role_id = $3), 0)::float8 as planned
+         from load_line l join prestation p on p.id = l.prestation_id
+         where l.version_id = $1 and p.phase_id = $2 and l.role_id = $3
+         order by p.sort_order, p.label`,
+        [versionId, phaseId, roleId],
+      )
+      if (lines.length === 0) throw new Error('Aucune ligne de charge pour ce rôle dans cette phase.')
+      lines.forEach((l) => labels.set(l.id, l.label))
+      const { rows: others } = await tx.query<{ id: string; label: string }>(
+        `select id, label from prestation where id = any($1::uuid[])`,
+        [[...parts.keys()]],
+      )
+      others.forEach((o) => labels.set(o.id, o.label))
+      const r = imputeEdit({
+        order: lines.map((l) => l.id),
+        deficit: new Map(lines.map((l) => [l.id, Math.round((l.line - l.planned) * 4)])),
+        parts,
+        delta: days * 4 - [...parts.values()].reduce((a, b) => a + b, 0),
+      })
+      moves = r.moves
+      for (const id of new Set([...parts.keys(), ...r.parts.keys()])) parts.set(id, r.parts.get(id) ?? 0)
+    }
+
+    for (const [id, q] of parts) {
+      if (!moves.get(id)) continue
+      await tx.query(
+        `delete from planned_load where version_id = $1 and prestation_id = $2 and generic_resource_id = $3 and date = $4`,
+        [versionId, id, resourceId, date],
+      )
+      if (q > 0) {
+        await tx.query(
+          `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days) values ($1, $2, $3, $4, $5)`,
+          [versionId, id, resourceId, date, q / 4],
+        )
+      }
+    }
+    await setAllocationStatus(tx, versionId, phaseId, roleId, 'manual', null)
+    return [...moves]
+      .filter(([, q]) => q !== 0)
+      .map(([id, q]) => `${q > 0 ? '+' : '−'}${fmtQ(q)} → ${labels.get(id) ?? '?'}`)
+      .join(', ')
+  })
+}
+
+/** Jours d'absence d'une ressource générique : la répartition de son rôle est à refaire. */
+export function setGenericAbsence(resourceId: string, days: number): Promise<void> {
+  return writeTx(async (tx) => {
+    await tx.query(`update generic_resource set absence_days = $2 where id = $1`, [resourceId, days])
+    await tx.query(
+      `update plan_allocation a set status = 'stale', updated_at = now()
+       from generic_resource g, plan_version v
+       where g.id = $1 and a.role_id = g.role_id and a.version_id = v.id and v.project_id = g.project_id
+         and v.status = 'draft' and a.status = 'auto'`,
+      [resourceId],
+    )
+  })
+}

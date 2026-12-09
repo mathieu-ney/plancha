@@ -1,4 +1,4 @@
-import type { PGlite } from '@electric-sql/pglite'
+import type { PGliteInterface } from '@electric-sql/pglite'
 
 /**
  * Migrations SQL : source unique de vérité du schéma.
@@ -21,7 +21,7 @@ export const migrations = Object.entries(files)
 export const LOCAL_SCHEMA = 'plancha_local'
 
 /** Applique, dans l'ordre, les migrations pas encore jouées sur cette base. */
-export async function runMigrations(db: PGlite): Promise<string[]> {
+export async function runMigrations(db: PGliteInterface): Promise<string[]> {
   await db.exec(`
     create schema if not exists ${LOCAL_SCHEMA};
     create table if not exists ${LOCAL_SCHEMA}.migrations (

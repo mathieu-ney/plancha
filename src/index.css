@@ -213,3 +213,69 @@ table.plan-grid td.num .field { text-align: right; }
 .margin.low { color: var(--warn); font-weight: 600; }
 .margin.neg { color: var(--danger); font-weight: 600; }
 .warn-mark { color: var(--warn); }
+.plan-gap { display: block; font-size: 10px; line-height: 10px; color: var(--warn); font-weight: 600; cursor: help; }
+.plan-grid .phase-row .chip { margin-left: 6px; }
+
+/* ───────── Calendrier (variante A) ───────── */
+.cal-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cal-wrap { overflow: auto; max-height: calc(100vh - 220px); }
+table.cal { border-collapse: separate; border-spacing: 0; font-size: 11px; }
+table.cal th, table.cal td { padding: 0; text-align: center; border-bottom: 1px solid var(--border); }
+table.cal thead th { position: sticky; z-index: 2; background: var(--surface); font-weight: 500; color: var(--text-2); }
+table.cal thead tr.h-month th { top: 0; height: 20px; font-weight: 600; color: var(--text); text-transform: capitalize; text-align: left; padding-left: 4px; border-left: 1px solid var(--border); }
+table.cal thead tr.h-phase th { top: 20px; height: 18px; }
+table.cal thead tr.h-sprint th { top: 38px; height: 16px; }
+table.cal thead tr.h-week th { top: 54px; height: 16px; color: var(--text-3); border-left: 1px solid var(--border); }
+table.cal thead tr.h-day th { top: 70px; height: 30px; width: 30px; min-width: 30px; line-height: 12px; position: sticky; }
+table.cal thead tr.h-phase th.on { background: var(--accent); color: #fff; border-left: 2px solid #fff; overflow: hidden; white-space: nowrap; max-width: 0; text-overflow: ellipsis; }
+table.cal thead tr.h-sprint th.on { background: var(--accent-soft); color: var(--accent); border-left: 2px solid #fff; font-weight: 600; }
+table.cal .h-day .dow { display: block; font-size: 9px; color: var(--text-3); }
+table.cal .h-day .flag { display: block; font-size: 9px; color: #2b2f38; }
+table.cal .h-day th.today { color: var(--accent); font-weight: 700; box-shadow: inset 0 -2px 0 var(--accent); }
+table.cal th.sticky {
+  position: sticky; left: 0; z-index: 3; background: var(--surface); text-align: left; padding: 0 8px;
+  min-width: 230px; max-width: 230px; border-right: 1px solid var(--border-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+table.cal thead th.sticky { z-index: 4; font-size: 10px; color: var(--text-3); }
+table.cal .week-start { border-left: 1px solid var(--border-strong) !important; }
+table.cal td.holiday, table.cal th.holiday {
+  background: repeating-linear-gradient(135deg, #eceef2 0 3px, #f8f9fb 3px 6px) !important; color: var(--text-3);
+}
+table.cal tr.role-row th.sticky, table.cal tr.role-row td { background: var(--surface-2); height: 24px; }
+table.cal tr.role-row th.sticky { font-size: 12px; }
+table.cal .strategy { margin-left: 6px; font-size: 10px; color: var(--text-3); font-weight: 500; }
+table.cal td.role-total { color: var(--text-3); font-weight: 600; }
+table.cal tr.pair-row td { text-align: left; padding: 3px 8px 3px 238px; background: #fbfbfd; position: relative; }
+.pairs { display: flex; flex-wrap: wrap; gap: 4px 16px; position: sticky; left: 238px; }
+.pair { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; }
+.pair .off { color: var(--warn); font-weight: 600; }
+button.link { border: none; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-weight: 600; }
+table.cal tr.res-row th.sticky { height: 26px; font-weight: 500; }
+.res-label { display: inline-block; min-width: 110px; }
+.absence { display: inline-flex; align-items: center; gap: 2px; font-size: 10px; color: var(--text-3); }
+.absence .field { height: 20px; }
+table.cal td.cell { height: 26px; width: 30px; font-weight: 600; font-size: 11px; }
+table.cal td.cell.editable { cursor: pointer; }
+table.cal td.cell.editable:hover { outline: 2px solid var(--accent); outline-offset: -2px; }
+table.cal td.cell.full { background: #b9e3c6; color: #4e8f63; }
+table.cal td.cell.part { color: #4338ca; }
+table.cal td.cell.q1 { background: #efedfb; }
+table.cal td.cell.q2 { background: #e0dcf7; }
+table.cal td.cell.q3 { background: #cdc6f1; }
+table.cal td.cell.absent { background: #f9cfdc; }
+table.cal td.cell.empty .dot { color: #c3c7d0; }
+table.cal td.past:not(.holiday) { filter: saturate(.55); }
+table.cal td.today { box-shadow: inset 2px 0 0 var(--accent); }
+.cell-input { width: 30px; height: 24px; border: 2px solid var(--accent); text-align: center; font: inherit; font-weight: 600; padding: 0; }
+.legend { display: flex; gap: 14px; align-items: center; font-size: 11px; color: var(--text-2); flex-wrap: wrap; }
+.legend .sw { display: inline-block; width: 14px; height: 12px; border-radius: 2px; vertical-align: -2px; margin-right: 4px; }
+.legend .sw.full { background: #b9e3c6; }
+.legend .sw.part { background: #e0dcf7; }
+.legend .sw.holiday { background: repeating-linear-gradient(135deg, #dfe2e8 0 3px, #f8f9fb 3px 6px); }
+.legend .sw.absent { background: #f9cfdc; }
+
+/* Base ouverte dans un autre onglet */
+.page.elsewhere { display: grid; place-items: center; min-height: 70vh; }
+.page.elsewhere .card { max-width: 520px; padding: 28px; display: grid; gap: 12px; justify-items: start; }
+.page.elsewhere h1 { font-size: 18px; margin: 0; }
+.page.elsewhere .small { font-size: 12px; }

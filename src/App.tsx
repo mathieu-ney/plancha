@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { listProjects, resetWithDemoData } from './data'
+import { listProjects, resetWithDemoData, takeOverDatabase } from './data'
 import { ProjectsScreen } from './screens/ProjectsScreen'
 import { ReferentialScreen } from './screens/ReferentialScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -7,7 +7,7 @@ import { PlaceholderScreen } from './screens/PlaceholderScreen'
 import { PlanScreen } from './screens/PlanScreen'
 import { ToastHost } from './ui/components'
 import { act, confirmAction } from './ui/actions'
-import { navigate, useQuery, useRoute } from './ui/hooks'
+import { navigate, useDbOwnership, useQuery, useRoute } from './ui/hooks'
 
 /** Menu d'un projet, dans l'ordre de travail (SPEC §5). */
 const PROJECT_NAV = [
@@ -18,6 +18,34 @@ const PROJECT_NAV = [
 ] as const
 
 export default function App() {
+  const ownership = useDbOwnership()
+  if (ownership === 'elsewhere' || ownership === 'lost') return <OpenElsewhere lost={ownership === 'lost'} />
+  return <Workspace />
+}
+
+/** Base détenue par un autre onglet : PlanCha ne s'ouvre que dans un onglet à la fois. */
+function OpenElsewhere({ lost }: { lost: boolean }) {
+  return (
+    <main className="page elsewhere">
+      <div className="card">
+        <h1>
+          Plan<span className="cha">Cha</span> est ouvert dans un autre onglet
+        </h1>
+        <p className="muted">
+          {lost
+            ? 'Vous avez repris PlanCha dans un autre onglet. Cet onglet ne peut plus modifier les données.'
+            : 'Les données sont enregistrées dans ce navigateur et ne peuvent être modifiées que depuis un seul onglet à la fois.'}
+        </p>
+        <button type="button" className="btn primary" onClick={takeOverDatabase}>
+          Utiliser ici
+        </button>
+        <p className="muted small">L’autre onglet ne pourra plus rien modifier ; ce qui y a déjà été saisi est conservé.</p>
+      </div>
+    </main>
+  )
+}
+
+function Workspace() {
   const route = useRoute()
   const parts = route.split('/').filter(Boolean)
   const projectId = parts[0] === 'p' ? parts[1] : undefined

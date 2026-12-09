@@ -4,6 +4,7 @@ import {
   addPrestation,
   createDraftVersion,
   discardDraft,
+  getPlanCalendar,
   getProjectSettings,
   getVersionContent,
   listHolidayOverrides,
@@ -18,12 +19,14 @@ import {
   setVersionLabel,
   updateExtraCost,
   updatePrestation,
+  type AllocationState,
   type PlanVersion,
   type ProjectSettings,
 } from '../data'
 import { fmtShort } from '../domain/dates'
 import { holidaySet } from '../domain/holidays'
-import { buildPlanTable, findRow, type Figures, type PlanTable, type PrestationRow } from '../domain/planTable'
+import { buildPlanTable, findRow, lineKey, type Figures, type PlanTable, type PrestationRow } from '../domain/planTable'
+import { PlanCalendar } from './PlanCalendar'
 import { act, confirmAction, fmtEur, parseNum } from '../ui/actions'
 import { Field, IconButton } from '../ui/components'
 import { useQuery } from '../ui/hooks'
@@ -42,13 +45,14 @@ const validEur = (v: string) => {
   return Number.isFinite(n) && n >= 0 ? null : 'Montant invalide.'
 }
 
-/** Plan de charge — vue Tableau (SPEC §5) : budget et charge par prestation, versionnés. */
+/** Plan de charge (SPEC §5) : vue Tableau (budget et charge par prestation) et vue Calendrier, versionnées. */
 export function PlanScreen({ projectId }: { projectId: string }) {
   const { data: settings } = useQuery(() => getProjectSettings(projectId), [projectId])
   const { data: versions } = useQuery(() => listVersions(projectId), [projectId])
   const { data: prestations } = useQuery(() => listPrestations(projectId), [projectId])
   const { data: overrides } = useQuery(listHolidayOverrides, [])
   const [picked, setPicked] = useState<{ project: string; id: string } | null>(null)
+  const [view, setView] = useState<'table' | 'calendar'>('table')
 
   const draft = versions?.find((v) => v.status === 'draft')
   const saved = versions?.filter((v) => v.status === 'saved') ?? []
@@ -62,6 +66,10 @@ export function PlanScreen({ projectId }: { projectId: string }) {
   const { data: content } = useQuery(
     () => (selected ? getVersionContent(selected.id) : Promise.resolve(undefined)),
     [selected?.id],
+  )
+  const { data: cal } = useQuery(
+    () => (selected ? getPlanCalendar(projectId, selected.id) : Promise.resolve(undefined)),
+    [projectId, selected?.id],
   )
   const { data: compareContent } = useQuery(
     () => (compare ? getVersionContent(compare.id) : Promise.resolve(undefined)),
@@ -81,6 +89,16 @@ export function PlanScreen({ projectId }: { projectId: string }) {
   const compareTable = compareContent ? buildPlanTable(input, compareContent) : undefined
   const select = (v: PlanVersion) => setPicked({ project: projectId, id: v.id })
 
+  // Jours planifiés par prestation × rôle, et état de répartition par phase × rôle (pour le Tableau).
+  const planned = new Map<string, number>()
+  if (cal) {
+    const roleOf = new Map(cal.resources.map((r) => [r.id, r.role_id]))
+    for (const l of cal.loads) {
+      const k = lineKey(l.prestation_id, roleOf.get(l.generic_resource_id) ?? '')
+      planned.set(k, (planned.get(k) ?? 0) + l.days)
+    }
+  }
+
   return (
     <div className="stack">
       <VersionBar
@@ -89,6 +107,8 @@ export function PlanScreen({ projectId }: { projectId: string }) {
         compare={compare}
         projectId={projectId}
         onSelect={select}
+        view={view}
+        onView={setView}
       />
       {(settings.phases.length === 0 || settings.roles.length === 0) && (
         <div className="notice warn">
@@ -102,8 +122,20 @@ export function PlanScreen({ projectId }: { projectId: string }) {
           sont valorisés à 0 €. <a href={`#/p/${projectId}/parametres`}>Compléter dans ⚙ Paramètres</a>
         </div>
       )}
-      {selected && table && (
+      {view === 'calendar' && selected && content && cal && (
+        <PlanCalendar
+          settings={settings}
+          version={selected}
+          prestations={prestations}
+          content={content}
+          cal={cal}
+          holidays={holidays}
+        />
+      )}
+      {view === 'table' && selected && table && (
         <PlanGrid
+          planned={planned}
+          allocations={cal?.allocations ?? []}
           settings={settings}
           version={selected}
           table={table}
@@ -123,7 +155,11 @@ function VersionBar({
   compare,
   projectId,
   onSelect,
+  view,
+  onView,
 }: {
+  view: 'table' | 'calendar'
+  onView: (v: 'table' | 'calendar') => void
   versions: PlanVersion[]
   selected: PlanVersion | undefined
   compare: PlanVersion | undefined
@@ -157,10 +193,10 @@ function VersionBar({
     <div className="page-head" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
       <h1>Plan de charge</h1>
       <div className="seg" role="tablist" aria-label="Vue">
-        <button type="button" className="active">
+        <button type="button" className={view === 'table' ? 'active' : ''} onClick={() => onView('table')}>
           Tableau
         </button>
-        <button type="button" disabled title="Arrive au lot 3 : ressources génériques, répartition automatique">
+        <button type="button" className={view === 'calendar' ? 'active' : ''} onClick={() => onView('calendar')}>
           Calendrier
         </button>
       </div>
@@ -236,7 +272,11 @@ function PlanGrid({
   table,
   compareTable,
   compareLabel,
+  planned,
+  allocations,
 }: {
+  planned: Map<string, number>
+  allocations: AllocationState[]
   settings: ProjectSettings
   version: PlanVersion
   table: PlanTable
@@ -299,6 +339,7 @@ function PlanGrid({
                     <span className="muted">
                       {fmtShort(block.phase.start_date)} → {fmtShort(block.phase.end_date)}
                     </span>
+                    <AllocationChips phaseId={block.phase.id} allocations={allocations} roles={roles} table={block} />
                   </td>
                   <FigureCells f={block.totals} ref_={ref} roles={roles} threshold={threshold} />
                   <td className="actions">
@@ -332,6 +373,8 @@ function PlanGrid({
                     first={i === 0}
                     last={i === block.rows.length - 1}
                     phases={settings.phases}
+                    planned={planned}
+                    spread={(roleId) => allocations.some((a) => a.phase_id === block.phase.id && a.role_id === roleId)}
                   />
                 ))}
                 {block.rows.length === 0 && adding !== block.phase.id && (
@@ -463,7 +506,12 @@ function PrestationRows({
   first,
   last,
   phases,
+  planned,
+  spread,
 }: {
+  planned: Map<string, number>
+  /** Le couple phase × rôle a déjà été réparti (ou saisi à la main). */
+  spread: (roleId: string) => boolean
   row: PrestationRow
   ref_: PrestationRow | undefined
   isNew: boolean
@@ -544,6 +592,14 @@ function PrestationRows({
                 <span className="muted">·</span>
               )}
               <Delta value={days} ref_={ref_ ? (ref_.figures.byRole[r.id] ?? 0) : undefined} />
+              {spread(r.id) && Math.abs((planned.get(lineKey(row.id, r.id)) ?? 0) - days) > 0.001 && (
+                <span
+                  className="plan-gap"
+                  title={`Planifié au jour : ${fmtNum(planned.get(lineKey(row.id, r.id)) ?? 0)} j ≠ ligne de charge ${fmtNum(days)} j`}
+                >
+                  ◆ {fmtNum(planned.get(lineKey(row.id, r.id)) ?? 0)}
+                </span>
+              )}
             </td>
           )
         })}
@@ -675,6 +731,33 @@ function PrestationRows({
             </tr>
           )}
         </>
+      )}
+    </>
+  )
+}
+
+/** États de répartition des couples phase × rôle « à refaire » ou retouchés à la main. */
+function AllocationChips({
+  phaseId,
+  allocations,
+  roles,
+  table,
+}: {
+  phaseId: string
+  allocations: AllocationState[]
+  roles: { id: string; code: string }[]
+  table: { totals: Figures }
+}) {
+  const code = (id: string) => roles.find((r) => r.id === id)?.code ?? '?'
+  const mine = allocations.filter((a) => a.phase_id === phaseId)
+  const manual = mine.filter((a) => a.status === 'manual').map((a) => code(a.role_id))
+  const stale = mine.filter((a) => a.status === 'stale').map((a) => code(a.role_id))
+  const todo = Object.keys(table.totals.byRole).filter((r) => !mine.some((a) => a.role_id === r)).map(code)
+  return (
+    <>
+      {manual.length > 0 && <span className="chip accent" title="Retouché à la main dans le Calendrier">✎ {manual.join(', ')}</span>}
+      {[...stale, ...todo].length > 0 && (
+        <span className="chip warn" title="Répartition à faire ou à refaire dans le Calendrier">↻ {[...stale, ...todo].join(', ')}</span>
       )}
     </>
   )

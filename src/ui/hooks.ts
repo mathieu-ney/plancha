@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { onDataChange } from '../data'
+import { getOwnership, onDataChange, onOwnershipChange, type DbOwnership } from '../data'
 
 /**
  * Charge une donnée asynchrone et la recharge à chaque écriture en base.
@@ -48,4 +48,9 @@ export function useRoute(): string {
 
 export function navigate(path: string): void {
   window.location.hash = path
+}
+
+/** Cet onglet détient-il la base locale ? (un seul onglet à la fois) */
+export function useDbOwnership(): DbOwnership {
+  return useSyncExternalStore(onOwnershipChange, getOwnership)
 }
