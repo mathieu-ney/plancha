@@ -1,6 +1,178 @@
+/* PlanCha — thème clair « Graphite », dense (cf. maquettes). */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f2f5;
+  --border: #e3e5ea;
+  --border-strong: #cfd3db;
+  --text: #1c2029;
+  --text-2: #5b6170;
+  --text-3: #8b909c;
+  --accent: #4338ca;
+  --accent-hover: #3730a3;
+  --accent-soft: #eef0fd;
+  --ok: #2f7a4b;
+  --ok-soft: #e4f4e9;
+  --warn: #c2570c;
+  --warn-soft: #fff1e6;
+  --danger: #b42318;
+  --danger-soft: #fdecea;
+  --radius: 6px;
+  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
+  font-family: Inter, 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
 }
-body {
-  margin: 0;
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, h3 { margin: 0; font-weight: 600; }
+h1 { font-size: 18px; }
+h2 { font-size: 14px; }
+h3 { font-size: 13px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* ───────── Coquille ───────── */
+.topbar {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; gap: 18px;
+  height: 48px; padding: 0 16px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
 }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; color: var(--text); }
+.brand:hover { text-decoration: none; }
+.brand img { width: 22px; height: 22px; }
+.brand .cha { color: var(--accent); }
+.topbar .sep { width: 1px; height: 22px; background: var(--border); }
+.project-picker { font-weight: 600; width: auto; max-width: 240px; flex: 0 1 auto; }
+.nav { display: flex; gap: 2px; height: 100%; }
+.nav a {
+  display: flex; align-items: center; gap: 6px; padding: 0 12px; height: 100%;
+  color: var(--text-2); border-bottom: 2px solid transparent; font-weight: 500; white-space: nowrap;
+}
+.nav a:hover { color: var(--text); text-decoration: none; }
+.nav a.active { color: var(--accent); border-bottom-color: var(--accent); }
+.nav .step { font-size: 10px; color: var(--text-3); font-weight: 600; }
+.nav a.active .step { color: var(--accent); }
+.topbar .spacer { flex: 1; }
+
+.page { padding: 20px 24px 60px; max-width: 1280px; margin: 0 auto; }
+.page-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
+.page-head .sub { color: var(--text-2); }
+.page-head .actions { margin-left: auto; display: flex; gap: 8px; }
+
+/* ───────── Cartes ───────── */
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 16px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+.card.span-all { grid-column: 1 / -1; }
+.card-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.card-head .hint { color: var(--text-3); font-size: 12px; }
+.card-head .actions { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.card-body { padding: 12px 14px; }
+.card-body.flush { padding: 0; }
+
+/* ───────── Tableaux ───────── */
+table.t { width: 100%; border-collapse: collapse; }
+table.t th, table.t td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+table.t th { font-size: 11px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .03em; background: var(--surface-2); }
+table.t tr:last-child td { border-bottom: none; }
+table.t td.num, table.t th.num { text-align: right; }
+table.t td.actions { width: 1%; white-space: nowrap; text-align: right; }
+table.t tr.muted td { color: var(--text-3); }
+table.t tr.issue td { background: var(--warn-soft); }
+
+/* ───────── Champs ───────── */
+input, select, button, textarea { font: inherit; color: inherit; }
+.field {
+  height: 26px; padding: 0 6px; border: 1px solid transparent; border-radius: 4px; background: transparent;
+  min-width: 0; width: 100%;
+}
+.field:hover { border-color: var(--border); }
+.field:focus { outline: none; border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 2px var(--accent-soft); }
+.field.boxed { border-color: var(--border-strong); background: var(--surface); }
+.field.num { text-align: right; }
+.field.date { width: 120px; }
+.field.invalid { border-color: var(--danger); }
+select.field { padding-right: 2px; }
+label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.form-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.form-row + .form-row { margin-top: 8px; }
+
+/* ───────── Boutons ───────── */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface);
+  cursor: pointer; font-weight: 500; white-space: nowrap;
+}
+.btn:hover { background: var(--surface-2); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); }
+.btn.ghost:hover { background: var(--surface-2); color: var(--text); }
+.btn.small { height: 24px; padding: 0 8px; font-size: 12px; }
+.icon-btn {
+  width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+  border: none; background: transparent; border-radius: 4px; color: var(--text-3); cursor: pointer;
+}
+.icon-btn:hover { background: var(--surface-2); color: var(--text); }
+.icon-btn.danger:hover { color: var(--danger); background: var(--danger-soft); }
+.icon-btn:disabled { opacity: .3; cursor: default; background: transparent; }
+
+/* ───────── Divers ───────── */
+.muted { color: var(--text-3); }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 10px;
+  font-size: 11px; font-weight: 600; background: var(--surface-2); color: var(--text-2);
+}
+.chip.accent { background: var(--accent-soft); color: var(--accent); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip.ok { background: var(--ok-soft); color: var(--ok); }
+.notice { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: var(--radius); font-size: 12px; }
+.notice.warn { background: var(--warn-soft); color: var(--warn); }
+.notice.ok { background: var(--ok-soft); color: var(--ok); }
+.notice + .notice { margin-top: 6px; }
+.empty { padding: 18px; text-align: center; color: var(--text-3); }
+.stack > * + * { margin-top: 12px; }
+
+.toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 100;
+  padding: 10px 14px; border-radius: 8px; background: var(--text); color: #fff; box-shadow: var(--shadow);
+  display: flex; gap: 12px; align-items: center;
+}
+.toast.error { background: var(--danger); }
+.toast button { background: none; border: none; color: inherit; cursor: pointer; opacity: .8; }
+
+/* Frise des phases */
+.timeline { position: relative; height: 54px; margin: 4px 0 8px; }
+.timeline .tl-phase {
+  position: absolute; top: 0; height: 22px; border-radius: 4px; padding: 0 6px;
+  font-size: 11px; font-weight: 600; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: #fff;
+}
+.timeline .tl-sprint {
+  position: absolute; top: 26px; height: 10px; border-radius: 2px; background: var(--accent-soft);
+  border: 1px solid #c7cbf5; font-size: 8px; line-height: 8px; text-align: center; color: var(--accent); overflow: hidden;
+}
+.timeline .tl-key { position: absolute; top: 0; bottom: 0; border-left: 1px dashed #444a57; }
+.timeline .tl-key span {
+  position: absolute; bottom: 0; left: 3px; font-size: 10px; color: var(--text-2); white-space: nowrap;
+}
+.timeline .tl-today { position: absolute; top: -2px; bottom: -2px; border-left: 2px solid var(--accent); }
+
+/* Projets */
+.project-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.project-card { padding: 14px; display: block; color: var(--text); }
+.project-card:hover { border-color: var(--accent); text-decoration: none; }
+.project-card .meta { color: var(--text-2); margin-top: 4px; font-size: 12px; }
+
+/* Calendrier annuel des fériés */
+.holidays { columns: 2; column-gap: 24px; }
+.holiday { display: flex; align-items: center; gap: 8px; padding: 2px 0; break-inside: avoid; }
+.holiday .d { width: 92px; color: var(--text-2); }
+.holiday.removed .label { text-decoration: line-through; color: var(--text-3); }

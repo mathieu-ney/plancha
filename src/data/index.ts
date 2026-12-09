@@ -7,8 +7,15 @@
  * Règle : chaque fonction renvoie des objets métier typés, jamais des lignes
  * SQL brutes ni le client de base.
  */
-import { getDb, resetWithDemoData } from '../db/client'
+import { getDb, resetWithDemoData as resetDb } from '../db/client'
 import { LOCAL_SCHEMA } from '../db/migrations'
+import { notifyChange } from './events'
+
+export * from './types'
+export * from './referential'
+export * from './projects'
+export { onDataChange } from './events'
+export { friendlyError } from './sql'
 
 export type DatabaseStatus = {
   postgresVersion: string
@@ -27,4 +34,7 @@ export async function getDatabaseStatus(): Promise<DatabaseStatus> {
   }
 }
 
-export { resetWithDemoData }
+export async function resetWithDemoData(): Promise<void> {
+  await resetDb()
+  notifyChange()
+}

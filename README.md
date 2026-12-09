@@ -13,7 +13,18 @@ npm install
 npm run dev
 ```
 
-En mode dev, le bouton **« Réinitialiser avec les données de démo »** efface la base locale, rejoue les migrations et charge `supabase/seed.sql`.
+En mode dev, le bouton **« ↺ Données de démo »** (en haut à droite) efface la base locale, rejoue les migrations et charge `supabase/seed.sql`.
+
+```bash
+npm test            # tests unitaires des règles de calcul (src/domain)
+npm run check:sql   # rejoue migrations + seed sur une base PGlite en mémoire
+```
+
+## Organisation du code
+
+- `src/domain/` : règles de calcul pures (dates, fériés, sprints, phases…), testées avec Vitest.
+- `src/data/` : accès aux données (voir ci-dessous).
+- `src/screens/` : un fichier par écran ; `src/ui/` : composants et utilitaires d'interface.
 
 ## Base de données
 
