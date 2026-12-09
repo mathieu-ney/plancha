@@ -1,0 +1,6 @@
+-- Jeu de données de démonstration (fictif) — usage LOCAL uniquement.
+-- Chargé par le bouton « Réinitialiser avec les données de démo » (mode dev),
+-- et par `supabase db reset` sur une stack Supabase locale.
+-- Ne jamais l'appliquer en production (`supabase db push` ne le charge pas).
+--
+-- Les données seront ajoutées au fil des fonctionnalités (voir docs/SPEC.md).
