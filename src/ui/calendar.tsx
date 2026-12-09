@@ -100,29 +100,40 @@ export function CalendarHead({
           </th>
         ))}
       </tr>
+      <tr className="h-week">
+        <th className="sticky" />
+        {segments((d) => mondayOf(d)).map((s, i) => {
+          const sprint = s.value ? sprints.find((sp) => sp.start_date <= s.value! && s.value! <= sp.end_date)?.number : undefined
+          return (
+            <th key={i} colSpan={s.span} className="on" title={s.value ? `Semaine du ${fmtShort(s.value)}` : undefined}>
+              {s.value ? `S${weekNumber(s.value)}${sprint ? ` · Sprint ${sprint}` : ''}` : ''}
+            </th>
+          )
+        })}
+      </tr>
       <tr className="h-phase">
-        <th className="sticky">Phase</th>
+        <th className="sticky" />
         {segments((d) => phases.find((p) => p.start_date <= d && d <= p.end_date)?.id).map((s, i) => (
           <th key={i} colSpan={s.span} className={s.value ? 'on' : ''} title={phaseName(s.value)}>
             {phaseName(s.value) ?? ''}
           </th>
         ))}
       </tr>
-      <tr className="h-sprint">
-        <th className="sticky">Sprint</th>
-        {segments((d) => sprints.find((s) => s.start_date <= d && d <= s.end_date)?.number).map((s, i) => (
-          <th key={i} colSpan={s.span} className={s.value ? 'on' : ''}>
-            {s.value ? `S${s.value}` : ''}
-          </th>
-        ))}
-      </tr>
-      <tr className="h-week">
-        <th className="sticky">Semaine</th>
-        {segments((d) => mondayOf(d)).map((s, i) => (
-          <th key={i} colSpan={s.span}>
-            {s.value ? `S${weekNumber(s.value)}` : ''}
-          </th>
-        ))}
+      <tr className="h-kd">
+        <th className="sticky" />
+        {days.map((d) => {
+          const kd = keyDates.filter((k) => k.date === d)
+          return (
+            <th key={d} className={kd.length ? 'has-kf' : undefined} title={kd.map((k) => `⚑ ${k.label} · ${fmtShort(d)}`).join('\n') || undefined}>
+              {kd.length > 0 && (
+                <span className={`kf${days.indexOf(d) > days.length - 6 ? ' end' : ''}`}>
+                  <i />
+                  {kd.map((k) => k.label).join(' · ')}
+                </span>
+              )}
+            </th>
+          )
+        })}
       </tr>
       <tr className="h-day">
         <th className="sticky" />
@@ -131,13 +142,12 @@ export function CalendarHead({
           return (
             <th
               key={d}
-              className={`${dayClass(d, holidays, today)}${onDayClick ? ' selectable' : ''}`}
+              className={`${dayClass(d, holidays, today)}${kd.length ? ' kd' : ''}${onDayClick ? ' selectable' : ''}`}
               title={[fmtShort(d), holidays.has(d) ? 'férié' : '', ...kd.map((k) => `⚑ ${k.label}`)].filter(Boolean).join(' · ')}
               onClick={onDayClick ? (e) => onDayClick(d, e) : undefined}
             >
               <span className="dow">{DOW[isoDow(d)]}</span>
               {Number(d.slice(8))}
-              {kd.length > 0 && <span className="flag">⚑</span>}
             </th>
           )
         })}

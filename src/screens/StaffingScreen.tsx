@@ -81,6 +81,14 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [assigning, setAssigning] = useState<Assigning | null>(null)
   const [period, setPeriod] = useState<PeriodForm | null>(null)
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const toggleRole = (id: string) =>
+    setCollapsed((c) => {
+      const n = new Set(c)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
   const ref = staffing.reference
   const inRef = useMemo(() => new Set(staffing.prestationIds), [staffing.prestationIds])
   const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
@@ -224,6 +232,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const rowKeys: string[] = []
   for (const { role } of roles) {
     rowKeys.push(`r:${role.id}`)
+    if (collapsed.has(role.id)) continue
     for (const m of members.filter((x) => x.role_id === role.id)) rowKeys.push(`p:${m.person.id}`)
     for (const g of genericsOf(role.id)) rowKeys.push(`g:${g.id}`)
   }
@@ -426,8 +435,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           )}
           <tbody>
             {roles.map(({ role }) => {
-              const people = members.filter((m) => m.role_id === role.id)
-              const generics = genericsOf(role.id)
+              const allPeople = members.filter((m) => m.role_id === role.id)
+              const folded = collapsed.has(role.id)
+              const people = folded ? [] : allPeople
+              const generics = folded ? [] : genericsOf(role.id)
               const rolePhases = phases.filter(
                 (ph) => model.rolePhasePlan.has(`${role.id}|${ph.id}`) || model.rolePhaseStaffed.has(`${role.id}|${ph.id}`),
               )
@@ -440,8 +451,24 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       onClick={(e) => sel.selectRow(`r:${role.id}`, e)}
                     >
                       <span className="role-head">
-                      <span className="role-name" title={role.label}>
+                      <button
+                        type="button"
+                        className={`role-fold${folded ? ' folded' : ''}`}
+                        title={folded ? 'Déplier' : 'Replier'}
+                        aria-expanded={!folded}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleRole(role.id)
+                        }}
+                      >
+                        ▾
+                      </button>
+                      <span className="role-name" title={`${role.label} · ${allPeople.length} personne${allPeople.length > 1 ? 's' : ''}`}>
                         <strong>{role.code}</strong> <span className="muted">{role.label}</span>
+                      </span>
+                      <small className="role-count">{allPeople.length ? `${allPeople.length} pers.` : 'Personne'}</small>
+                      <span className="ptag" title="La ligne du rôle montre le prévu du plan de référence">
+                        Prévu
                       </span>
                       <PhaseStatus
                         phases={rolePhases.map((ph) => ({
@@ -655,7 +682,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       </tr>
                     )
                   })}
-                  {people.length === 0 && (
+                  {!folded && people.length === 0 && (
                     <tr className="res-row">
                       <th className="sticky muted">Aucun membre de ce rôle</th>
                       <td colSpan={colCount} className="muted">

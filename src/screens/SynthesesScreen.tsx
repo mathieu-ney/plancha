@@ -307,7 +307,7 @@ function MarginGauge({ rate, threshold, plan, refNumber }: { rate: number | null
   const below = rate !== null && rate < threshold
   return (
     <div className="gauge-wrap">
-      <svg width="210" height="124" viewBox="0 -6 210 130" role="img" aria-label={`Marge prévue ${pct(rate)}, seuil ${pct(threshold)}`}>
+      <svg width="210" height="138" viewBox="0 -20 210 144" role="img" aria-label={`Marge prévue ${pct(rate)}, seuil ${pct(threshold)}`}>
         <path d={arc} fill="none" stroke="#F1F2F5" strokeWidth="18" strokeLinecap="round" />
         {rate !== null && rate > 0 && (
           <path

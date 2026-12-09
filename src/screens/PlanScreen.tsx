@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import {
   addExtraCost,
   addPrestation,
@@ -23,8 +23,9 @@ import {
   type PlanVersion,
   type ProjectSettings,
 } from '../data'
-import { fmtShort } from '../domain/dates'
+import { fmtShort, todayIso } from '../domain/dates'
 import { holidaySet } from '../domain/holidays'
+import { cjmAt } from '../domain/valuation'
 import { buildPlanTable, findRow, lineKey, type Figures, type PlanTable, type PrestationRow } from '../domain/planTable'
 import { PlanCalendar } from './PlanCalendar'
 import { act, confirmAction, fmtEur, parseNum } from '../ui/actions'
@@ -310,7 +311,7 @@ function PlanGrid({
 
   const compareRow = (id: string) => (compareTable ? findRow(compareTable, id) : undefined)
   const comparePhase = (id: string) => compareTable?.phases.find((b) => b.phase.id === id)?.totals
-  const cols = 8 + roles.length
+  const cols = 7 + roles.length
 
   return (
     <div className="card plan-grid-wrap">
@@ -318,17 +319,25 @@ function PlanGrid({
         <thead>
           <tr>
             <th style={{ minWidth: 280 }}>Phase · prestation</th>
-            <th className="num">Budget</th>
-            {roles.map((r) => (
-              <th key={r.id} className="num role-col" title={r.label}>
-                {r.code}
-              </th>
-            ))}
+            {settings.roles.map(({ role: r, cjm }) => {
+              const now = cjmAt(cjm, todayIso())
+              const history = [...cjm].sort((a, b) => a.effective_date.localeCompare(b.effective_date))
+              return (
+                <th
+                  key={r.id}
+                  className="num role-col"
+                  title={[r.label, ...history.map((c) => `depuis le ${fmtShort(c.effective_date)} : ${fmtEur(c.amount)}`)].join('\n')}
+                >
+                  {r.code}
+                  <small className="cjm">{now !== undefined ? fmtEur(now) : 'CJM ?'}</small>
+                </th>
+              )
+            })}
             <th className="num">Jours</th>
             <th className="num">Coût équipe</th>
             <th className="num">Hors équipe</th>
+            <th className="num budget-col">Budget (€)</th>
             <th className="num">Marge</th>
-            <th className="num">Taux</th>
             <th />
           </tr>
         </thead>
@@ -460,22 +469,29 @@ function FigureCells({
 }) {
   return (
     <>
-      <td className="num">
-        {fmtEur(f.budget)}
-        <Delta value={f.budget} ref_={ref_?.budget} eur />
-      </td>
       {roles.map((r) => (
         <td key={r.id} className="num role-col">
           {f.byRole[r.id] ? fmtNum(f.byRole[r.id]) : <span className="muted">·</span>}
           <Delta value={f.byRole[r.id] ?? 0} ref_={ref_ ? (ref_.byRole[r.id] ?? 0) : undefined} />
         </td>
       ))}
-      <MoneyTail f={f} ref_={ref_} threshold={threshold} />
+      <MoneyTail
+        f={f}
+        ref_={ref_}
+        threshold={threshold}
+        budget={
+          <td className="num">
+            {fmtEur(f.budget)}
+            <Delta value={f.budget} ref_={ref_?.budget} eur />
+          </td>
+        }
+      />
     </>
   )
 }
 
-function MoneyTail({ f, ref_, threshold }: { f: Figures; ref_: Figures | undefined; threshold: number }) {
+/** Jours, coût équipe, hors équipe, budget (cellule fournie) et marge avec son taux. */
+function MoneyTail({ f, ref_, threshold, budget }: { f: Figures; ref_: Figures | undefined; threshold: number; budget: ReactNode }) {
   return (
     <>
       <td className="num">
@@ -487,11 +503,12 @@ function MoneyTail({ f, ref_, threshold }: { f: Figures; ref_: Figures | undefin
         {f.cjmMissing && <span className="warn-mark"> ⚠</span>}
       </td>
       <td className="num">{f.extraCost ? fmtEur(f.extraCost) : <span className="muted">·</span>}</td>
-      <td className="num">
-        {fmtEur(f.margin)}
-        <Delta value={f.margin} ref_={ref_?.margin} eur />
-      </td>
-      <td className="num">
+      {budget}
+      <td className="num margin-cell">
+        <span className="margin-amount">
+          {fmtEur(f.margin)}
+          <Delta value={f.margin} ref_={ref_?.margin} eur />
+        </span>
         <span className={`rate-pill ${rateClass(f.rate, threshold)}`}>{fmtPct(f.rate)}</span>
       </td>
     </>
@@ -564,21 +581,6 @@ function PrestationRows({
             {isNew && <span className="chip accent" title={`Absente de la ${compareLabel}`}>nouvelle</span>}
           </div>
         </td>
-        <td className="num">
-          {editable ? (
-            <Field
-              value={f.budget ? fmtNum(f.budget) : ''}
-              placeholder="0"
-              onCommit={(v) => act(setPrestationBudget(versionId, row.id, v.trim() ? parseNum(v) : 0))}
-              validate={validEur}
-              ariaLabel={`Budget ${row.label}`}
-              className="num"
-            />
-          ) : (
-            fmtEur(f.budget)
-          )}
-          <Delta value={f.budget} ref_={ref_?.figures.budget} eur />
-        </td>
         {roles.map((r) => {
           const days = f.byRole[r.id] ?? 0
           return (
@@ -609,7 +611,28 @@ function PrestationRows({
             </td>
           )
         })}
-        <MoneyTail f={f} ref_={ref_?.figures} threshold={threshold} />
+        <MoneyTail
+          f={f}
+          ref_={ref_?.figures}
+          threshold={threshold}
+          budget={
+          <td className="num">
+            {editable ? (
+              <Field
+                value={f.budget ? fmtNum(f.budget) : ''}
+                placeholder="0"
+                onCommit={(v) => act(setPrestationBudget(versionId, row.id, v.trim() ? parseNum(v) : 0))}
+                validate={validEur}
+                ariaLabel={`Budget ${row.label}`}
+                className="num"
+              />
+            ) : (
+              fmtEur(f.budget)
+            )}
+            <Delta value={f.budget} ref_={ref_?.figures.budget} eur />
+          </td>
+          }
+        />
         <td className="actions">
           {editable && (
             <>
@@ -630,7 +653,7 @@ function PrestationRows({
         <>
           {editable && (
             <tr className="sub-row">
-              <td colSpan={roles.length + 8}>
+              <td colSpan={roles.length + 7}>
                 <label className="inline indent2">
                   Phase
                   <select
@@ -652,7 +675,7 @@ function PrestationRows({
           )}
           {row.extraCosts.map((e) => (
             <tr key={e.id} className="sub-row">
-              <td colSpan={roles.length + 4}>
+              <td colSpan={roles.length + 3}>
                 <div className="form-row indent2" style={{ gap: 4 }}>
                   <span className="muted">Hors équipe :</span>
                   {editable ? (
@@ -699,14 +722,14 @@ function PrestationRows({
           ))}
           {row.extraCosts.length === 0 && !editable && (
             <tr className="sub-row">
-              <td colSpan={roles.length + 8} className="muted">
+              <td colSpan={roles.length + 7} className="muted">
                 <span className="indent2">Aucun coût hors équipe.</span>
               </td>
             </tr>
           )}
           {editable && (
             <tr className="sub-row">
-              <td colSpan={roles.length + 8}>
+              <td colSpan={roles.length + 7}>
                 <form
                   className="form-row indent2"
                   style={{ gap: 4 }}

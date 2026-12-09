@@ -47,6 +47,14 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const toggleRole = (id: string) =>
+    setCollapsed((c) => {
+      const n = new Set(c)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
 
   const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
   const resById = useMemo(() => new Map(cal.resources.map((r) => [r.id, r])), [cal.resources])
@@ -171,7 +179,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const rowKeys: string[] = []
   for (const { role } of roles) {
     rowKeys.push(`r:${role.id}`)
-    for (const r of visibleResources(role.id)) rowKeys.push(`g:${r.id}`)
+    if (!collapsed.has(role.id)) for (const r of visibleResources(role.id)) rowKeys.push(`g:${r.id}`)
   }
   const sel = useGridSelection(rowKeys, days)
   const cellValue = (resId: string, d: IsoDate) => [...(cells.get(`${resId}|${d}`)?.values() ?? [])].reduce((a, b) => a + b, 0)
@@ -249,13 +257,26 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)} />
           <tbody>
             {roles.map(({ role, strategy }) => {
-              const resources = visibleResources(role.id)
+              const folded = collapsed.has(role.id)
+              const resources = folded ? [] : visibleResources(role.id)
               const rolePhases = phases.filter((ph) => pairs.lines.has(`${ph.id}|${role.id}`))
               return (
                 <Fragment key={role.id}>
                   <tr className="role-row">
                     <th className="sticky selectable" onClick={(e) => sel.selectRow(`r:${role.id}`, e)}>
                       <span className="role-head">
+                        <button
+                          type="button"
+                          className={`role-fold${folded ? ' folded' : ''}`}
+                          title={folded ? 'Déplier' : 'Replier'}
+                          aria-expanded={!folded}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleRole(role.id)
+                          }}
+                        >
+                          ▾
+                        </button>
                         <span className="role-name" title={`${role.label} · répartition : ${STRATEGIES.find((s) => s.value === strategy)?.label ?? ''}`}>
                           <strong>{role.code}</strong> <span className="muted">{role.label}</span>
                         </span>
