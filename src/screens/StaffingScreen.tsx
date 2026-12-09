@@ -22,6 +22,7 @@ import { parseNum, showToast } from '../ui/actions'
 import { CalendarHead, CalendarNav } from '../ui/calendar'
 import { dayClass as dayClassOf, defaultRepeatUntil, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
+import { Modal } from '../ui/modal'
 import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
 import { friendlyError } from '../data'
@@ -231,7 +232,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
   const rowKeys: string[] = []
   for (const { role } of roles) {
-    rowKeys.push(`r:${role.id}`)
     if (collapsed.has(role.id)) continue
     for (const m of members.filter((x) => x.role_id === role.id)) rowKeys.push(`p:${m.person.id}`)
     for (const g of genericsOf(role.id)) rowKeys.push(`g:${g.id}`)
@@ -280,10 +280,12 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     },
   })
   const cellSel = (row: string, col: string) =>
-    `${sel.isSelected(row, col) ? ' sel' : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
+    `${sel.isSelected(row, col) ? ' sel' + sel.edges(row, col) : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
   const cellEvents = (row: string, col: string) => ({
     onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
     onMouseEnter: () => sel.cellEnter({ row, col }),
+    'data-row': row,
+    'data-col': col,
   })
 
   const label = filter ? prestaById.get(filter)?.label : undefined
@@ -409,7 +411,9 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
         <table className={`cal ${scale === 'day' ? '' : 'agg'}`}>
           {scale === 'day' ? (
-            <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)} />
+            <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)}
+            onRangeClick={(period, e) => sel.selectCols(period, e)}
+          />
           ) : (
             <thead>
               <tr className="h-period">
@@ -446,9 +450,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 <Fragment key={role.id}>
                   <tr className="role-row">
                     <th
-                      className="sticky selectable"
+                      className="sticky"
                       title="Plan de charge de la version de référence (lecture seule ; il se modifie dans Plan de charge)"
-                      onClick={(e) => sel.selectRow(`r:${role.id}`, e)}
                     >
                       <span className="role-head">
                       <button
@@ -482,22 +485,17 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                     </th>
                     {scale === 'day'
                       ? weeksOf(days).map((w) => {
-                          const row = `r:${role.id}`
                           const plan = w.days.reduce((t, d) => t + (model.rolePlan.get(`${role.id}|${d}`) ?? 0), 0)
                           const st = w.days.reduce((t, d) => t + (model.roleStaffed.get(`${role.id}|${d}`) ?? 0), 0)
                           const gap = st - plan
-                          const first = w.days[0]
-                          const last = w.days[w.days.length - 1]
                           const off = w.days.every((d) => holidays.has(d))
-                          const selected = w.days.some((d) => sel.isSelected(row, d))
                           return (
                             <td
                               key={w.monday}
                               colSpan={w.days.length}
-                              className={`role-week${off ? ' holiday' : ''}${Math.abs(gap) > 0.001 ? ' bad' : ''}${selected ? ' sel' : ''}`}
+                              onMouseDown={sel.startFree}
+                              className={`role-week${off ? ' holiday' : ''}${Math.abs(gap) > 0.001 ? ' bad' : ''}`}
                               title={`Semaine du ${fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
-                              onMouseDown={(e) => sel.selectRange(row, first, last, e)}
-                              onMouseEnter={() => sel.cellEnter({ row, col: last })}
                             >
                               {plan || st ? <span className="pv">{fmtNum(plan)} j</span> : ''}
                               {Math.abs(gap) > 0.001 ? (
@@ -522,9 +520,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                           return (
                             <td
                               key={p.key}
-                              className={`role-total agg-cell${cellSel(`r:${role.id}`, p.key)}`}
+                              className="role-total agg-cell"
                               title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
-                              {...cellEvents(`r:${role.id}`, p.key)}
                             >
                               {plan || st ? fmtNum(plan) : ''}
                               {Math.abs(gap) > 0.001 && (
@@ -590,10 +587,17 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                                       editInit ?? ((filter ? parts?.get(filter) : v) ? fmtNum(filter ? (parts?.get(filter) ?? 0) : v) : '')
                                     }
                                     aria-label={`${name(m)} ${fmtShort(d)}`}
-                                    onBlur={(e) => commit(m, d, e.target.value)}
+                                    onBlur={(e) => e.currentTarget.dataset.done || commit(m, d, e.target.value)}
                                     onKeyDown={(e) => {
                                       e.stopPropagation()
                                       if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                                      // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
+                                      if (e.key.startsWith('Arrow')) {
+                                        e.preventDefault()
+                                        e.currentTarget.dataset.done = '1'
+                                    commit(m, d, e.currentTarget.value)
+                                        sel.navKey(e)
+                                      }
                                       if (e.key === 'Escape') {
                                         setEditing(null)
                                         setEditInit(undefined)
@@ -738,44 +742,58 @@ function AssignForm({
   onCancel: () => void
   onSubmit: () => void
 }) {
+  const valid = !!value.personId && value.from <= value.to
   return (
-    <div className="card inline-form">
+    <Modal
+      title={`Affecter ${generic}`}
+      onClose={onCancel}
+      footer={
+        <>
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Annuler
+          </button>
+          <button type="submit" form="assign-form" className="btn primary" disabled={!valid}>
+            Affecter
+          </button>
+        </>
+      }
+    >
       <form
-        className="form-row"
+        id="assign-form"
+        className="modal-form"
         onSubmit={(e) => {
           e.preventDefault()
-          onSubmit()
+          if (valid) onSubmit()
         }}
       >
-        <strong>Affecter {generic} à</strong>
-        <select
-          className="field boxed"
-          value={value.personId}
-          aria-label="Personne"
-          onChange={(e) => onChange({ ...value, personId: e.target.value })}
-        >
-          {candidates.map((m) => (
-            <option key={m.person.id} value={m.person.id}>
-              {name(m)}
-            </option>
-          ))}
-        </select>
-        du
-        <input className="field boxed" type="date" aria-label="Du" value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} />
-        au
-        <input className="field boxed" type="date" aria-label="Au" value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} />
-        <button type="submit" className="btn primary small" disabled={!value.personId || value.from > value.to}>
-          Affecter
-        </button>
-        <button type="button" className="btn ghost small" onClick={onCancel}>
-          Annuler
-        </button>
+        <label>
+          Personne
+          <select className="field boxed" value={value.personId} onChange={(e) => onChange({ ...value, personId: e.target.value })}>
+            {candidates.length === 0 && <option value="">Aucune personne active pour ce rôle</option>}
+            {candidates.map((m) => (
+              <option key={m.person.id} value={m.person.id}>
+                {name(m)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="modal-row">
+          <label>
+            Du
+            <input className="field boxed" type="date" value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} />
+          </label>
+          <label>
+            Au
+            <input className="field boxed" type="date" value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} />
+          </label>
+        </div>
+        {value.from > value.to && <p className="modal-error">La date de fin précède la date de début.</p>}
+        <p className="muted small">
+          La personne reprend jour par jour ce qui reste à pourvoir, dans la limite de ses disponibilités (congés, fériés, charge déjà
+          staffée). Ce qui ne peut pas être placé reste à pourvoir.
+        </p>
       </form>
-      <p className="muted small">
-        La personne reprend jour par jour ce qui reste à pourvoir, dans la limite de ses disponibilités (congés, fériés, charge déjà
-        staffée). Ce qui ne peut pas être placé reste à pourvoir.
-      </p>
-    </div>
+    </Modal>
   )
 }
 
@@ -796,76 +814,85 @@ function PeriodFormCard({
   onCancel: () => void
   onSubmit: () => void
 }) {
+  const valid = !!value.personId && value.from <= value.to
   return (
-    <div className="card inline-form">
+    <Modal
+      title="Saisir une période"
+      width={520}
+      onClose={onCancel}
+      footer={
+        <>
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Annuler
+          </button>
+          <button type="submit" form="period-form" className="btn primary" disabled={!valid}>
+            Appliquer
+          </button>
+        </>
+      }
+    >
       <form
-        className="form-row"
+        id="period-form"
+        className="modal-form"
         onSubmit={(e) => {
           e.preventDefault()
-          onSubmit()
+          if (valid) onSubmit()
         }}
       >
-        <strong>Saisir une période</strong>
-        <select
-          className="field boxed"
-          value={value.personId}
-          aria-label="Personne"
-          onChange={(e) => onChange({ ...value, personId: e.target.value })}
-        >
-          {members.map((m) => (
-            <option key={m.person.id} value={m.person.id}>
-              {name(m)}
-            </option>
-          ))}
-        </select>
-        <select
-          className="field boxed"
-          style={{ width: 220 }}
-          value={value.prestationId}
-          aria-label="Prestation"
-          onChange={(e) => onChange({ ...value, prestationId: e.target.value })}
-        >
-          <option value="">Prestation : automatique</option>
-          {phases.map((ph) => (
-            <optgroup key={ph.id} label={ph.name}>
-              {prestations
-                .filter((p) => p.phase_id === ph.id)
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-            </optgroup>
-          ))}
-        </select>
-        du
-        <input className="field boxed" type="date" aria-label="Du" value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} />
-        au
-        <input className="field boxed" type="date" aria-label="Au" value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} />
-        <select
-          className="field boxed"
-          value={value.perDay}
-          aria-label="Jours par jour"
-          onChange={(e) => onChange({ ...value, perDay: e.target.value })}
-        >
-          <option value="1">1 j/j</option>
-          <option value="0.75">0,75 j/j</option>
-          <option value="0.5">0,5 j/j</option>
-          <option value="0.25">0,25 j/j</option>
-          <option value="0">0 (effacer)</option>
-        </select>
-        <button type="submit" className="btn primary small" disabled={!value.personId || value.from > value.to}>
-          Appliquer
-        </button>
-        <button type="button" className="btn ghost small" onClick={onCancel}>
-          Annuler
-        </button>
+        <label>
+          Personne
+          <select className="field boxed" value={value.personId} onChange={(e) => onChange({ ...value, personId: e.target.value })}>
+            {members.map((m) => (
+              <option key={m.person.id} value={m.person.id}>
+                {name(m)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Prestation
+          <select className="field boxed" value={value.prestationId} onChange={(e) => onChange({ ...value, prestationId: e.target.value })}>
+            <option value="">Automatique</option>
+            {phases.map((ph) => (
+              <optgroup key={ph.id} label={ph.name}>
+                {prestations
+                  .filter((p) => p.phase_id === ph.id)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <div className="modal-row three">
+          <label>
+            Du
+            <input className="field boxed" type="date" value={value.from} onChange={(e) => onChange({ ...value, from: e.target.value })} />
+          </label>
+          <label>
+            Au
+            <input className="field boxed" type="date" value={value.to} onChange={(e) => onChange({ ...value, to: e.target.value })} />
+          </label>
+          <label>
+            Charge par jour
+            <select className="field boxed" value={value.perDay} onChange={(e) => onChange({ ...value, perDay: e.target.value })}>
+              <option value="1">1 j</option>
+              <option value="0.75">0,75 j</option>
+              <option value="0.5">0,5 j</option>
+              <option value="0.25">0,25 j</option>
+              <option value="0">0 (effacer)</option>
+            </select>
+          </label>
+        </div>
+        {value.from > value.to && <p className="modal-error">La date de fin précède la date de début.</p>}
+        <p className="muted small">
+          Jours ouvrés uniquement. Les fériés et congés ne reçoivent pas la charge (elle n’est pas reportée) ; les jours non placés
+          sont signalés.
+        </p>
       </form>
-      <p className="muted small">
-        Jours ouvrés uniquement. Les fériés et congés ne reçoivent pas la charge (elle n’est pas reportée) ; les jours non placés
-        sont signalés.
-      </p>
-    </div>
+    </Modal>
   )
 }
 

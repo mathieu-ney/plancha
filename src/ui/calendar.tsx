@@ -63,13 +63,14 @@ export function CalendarNav({
   )
 }
 
-/** En-têtes d'un calendrier au jour : mois, phase, sprint, semaine, jour (avec dates clés). */
+/** En-têtes d'un calendrier au jour : mois, semaine · sprint, phase, dates clés, jour. */
 export function CalendarHead({
   days,
   settings,
   holidays,
   today,
   onDayClick,
+  onRangeClick,
 }: {
   days: IsoDate[]
   settings: ProjectSettings
@@ -77,36 +78,71 @@ export function CalendarHead({
   today: IsoDate
   /** Clic sur l'en-tête d'un jour : sélectionne la colonne. */
   onDayClick?: (d: IsoDate, e: MouseEvent) => void
+  /** Clic sur un mois, une semaine, un sprint ou une phase : sélectionne ses jours affichés. */
+  onRangeClick?: (period: IsoDate[], e: MouseEvent) => void
 }) {
   const { phases, sprints, keyDates } = settings
   const segments = <T,>(key: (d: IsoDate) => T | undefined) => {
-    const out: { value: T | undefined; span: number }[] = []
+    const out: { value: T | undefined; span: number; days: IsoDate[] }[] = []
     for (const d of days) {
       const v = key(d)
       const last = out[out.length - 1]
-      if (last && last.value === v) last.span++
-      else out.push({ value: v, span: 1 })
+      if (last && last.value === v) {
+        last.span++
+        last.days.push(d)
+      } else out.push({ value: v, span: 1, days: [d] })
     }
     return out
   }
   const phaseName = (id: string | undefined) => phases.find((p) => p.id === id)?.name
+  const pick = (period: IsoDate[], label: string) =>
+    onRangeClick
+      ? {
+          onClick: (e: MouseEvent) => {
+            e.stopPropagation()
+            onRangeClick(period, e)
+          },
+          role: 'button' as const,
+          'aria-label': `Sélectionner ${label}`,
+        }
+      : {}
+  const sel = onRangeClick ? ' selectable' : ''
   return (
     <thead>
       <tr className="h-month">
         <th className="sticky" />
-        {segments((d) => d.slice(0, 7)).map((s, i) => (
-          <th key={i} colSpan={s.span}>
-            {s.span >= 3 ? MONTHS.format(new Date(`${s.value}-01T00:00:00Z`)) : ''}
-          </th>
-        ))}
+        {segments((d) => d.slice(0, 7)).map((s, i) => {
+          const label = s.value ? MONTHS.format(new Date(`${s.value}-01T00:00:00Z`)) : ''
+          return (
+            <th key={i} colSpan={s.span} className={sel.trim() || undefined} title={onRangeClick ? `Sélectionner ${label}` : undefined} {...pick(s.days, label)}>
+              {s.span >= 3 ? label : ''}
+            </th>
+          )
+        })}
       </tr>
       <tr className="h-week">
         <th className="sticky" />
         {segments((d) => mondayOf(d)).map((s, i) => {
-          const sprint = s.value ? sprints.find((sp) => sp.start_date <= s.value! && s.value! <= sp.end_date)?.number : undefined
+          const sp = s.value ? sprints.find((x) => x.start_date <= s.value! && s.value! <= x.end_date) : undefined
+          const week = s.value ? `S${weekNumber(s.value)}` : ''
           return (
-            <th key={i} colSpan={s.span} className="on" title={s.value ? `Semaine du ${fmtShort(s.value)}` : undefined}>
-              {s.value ? `S${weekNumber(s.value)}${sprint ? ` · Sprint ${sprint}` : ''}` : ''}
+            <th key={i} colSpan={s.span} className={`on${sel}`} title={s.value ? `Semaine du ${fmtShort(s.value)}${onRangeClick ? ' · cliquer pour la sélectionner' : ''}` : undefined} {...pick(s.days, `la semaine ${week}`)}>
+              {week}
+              {sp && (
+                <>
+                  {' · '}
+                  <span
+                    className={`sprint-link${sel}`}
+                    title={onRangeClick ? `Sprint ${sp.number} : ${fmtShort(sp.start_date)} → ${fmtShort(sp.end_date)} · cliquer pour le sélectionner` : undefined}
+                    {...pick(
+                      days.filter((d) => sp.start_date <= d && d <= sp.end_date),
+                      `le sprint ${sp.number}`,
+                    )}
+                  >
+                    Sprint {sp.number}
+                  </span>
+                </>
+              )}
             </th>
           )
         })}
@@ -114,7 +150,13 @@ export function CalendarHead({
       <tr className="h-phase">
         <th className="sticky" />
         {segments((d) => phases.find((p) => p.start_date <= d && d <= p.end_date)?.id).map((s, i) => (
-          <th key={i} colSpan={s.span} className={s.value ? 'on' : ''} title={phaseName(s.value)}>
+          <th
+            key={i}
+            colSpan={s.span}
+            className={`${s.value ? 'on' : ''}${s.value ? sel : ''}`.trim() || undefined}
+            title={s.value ? `${phaseName(s.value)}${onRangeClick ? ' · cliquer pour la sélectionner' : ''}` : undefined}
+            {...(s.value ? pick(s.days, `la phase ${phaseName(s.value)}`) : {})}
+          >
             {phaseName(s.value) ?? ''}
           </th>
         ))}

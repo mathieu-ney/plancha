@@ -35,7 +35,11 @@ export function useGridSelection(rows: string[], cols: string[]) {
   const [anchor, setAnchor] = useState<Pos | null>(null)
   const [active, setActive] = useState<Pos | null>(null)
   const dragging = useRef(false)
+  /** Rectangle tracé à la souris pendant un cliquer-glisser (coordonnées écran). */
+  const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
+  /** Rectangle démarré hors d'une cellule sélectionnable (ligne de rôle) : la sélection suit sa géométrie. */
+  const free = useRef<{ x0: number; y0: number; base: Set<string> } | null>(null)
 
   // Fenêtre déplacée ou lignes changées : la sélection ne vaut plus.
   const shape = `${rows.join()}#${cols.join()}`
@@ -48,9 +52,40 @@ export function useGridSelection(rows: string[], cols: string[]) {
   }
 
   useEffect(() => {
-    const up = () => (dragging.current = false)
+    const up = () => {
+      dragging.current = false
+      free.current = null
+      setMarquee(null)
+    }
+    const move = (e: globalThis.MouseEvent) => {
+      if (!dragging.current) return
+      setMarquee((m) => (m ? { ...m, x1: e.clientX, y1: e.clientY } : m))
+      const f = free.current
+      if (!f || !wrapRef.current) return
+      // Cellules recouvertes par le rectangle (repérées par data-row / data-col).
+      const l = Math.min(f.x0, e.clientX)
+      const r = Math.max(f.x0, e.clientX)
+      const t = Math.min(f.y0, e.clientY)
+      const b = Math.max(f.y0, e.clientY)
+      const hits: Pos[] = []
+      for (const el of wrapRef.current.querySelectorAll<HTMLElement>('[data-row][data-col]')) {
+        const box = el.getBoundingClientRect()
+        if (box.right > l && box.left < r && box.bottom > t && box.top < b) hits.push({ row: el.dataset.row!, col: el.dataset.col! })
+      }
+      const n = new Set(f.base)
+      for (const p of hits) n.add(key(p))
+      setSelected(n)
+      if (hits.length) {
+        setAnchor(hits[0])
+        setActive(hits[hits.length - 1])
+      }
+    }
     window.addEventListener('mouseup', up)
-    return () => window.removeEventListener('mouseup', up)
+    window.addEventListener('mousemove', move)
+    return () => {
+      window.removeEventListener('mouseup', up)
+      window.removeEventListener('mousemove', move)
+    }
   }, [])
 
   const rect = useCallback(
@@ -92,10 +127,23 @@ export function useGridSelection(rows: string[], cols: string[]) {
     setAnchor(p)
     setActive(p)
     dragging.current = true
+    setMarquee({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
+  }
+
+  /** Cliquer-glisser démarré sur une ligne non sélectionnable (ligne de rôle) : rectangle libre. */
+  const startFree = (e: MouseEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    focus()
+    const base = e.ctrlKey || e.metaKey ? new Set(selected) : new Set<string>()
+    setSelected(base)
+    free.current = { x0: e.clientX, y0: e.clientY, base }
+    dragging.current = true
+    setMarquee({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
   }
 
   const cellEnter = (p: Pos) => {
-    if (!dragging.current || !anchor) return
+    if (!dragging.current || !anchor || free.current) return
     setSelected(rect(anchor, p))
     setActive(p)
   }
@@ -124,6 +172,38 @@ export function useGridSelection(rows: string[], cols: string[]) {
     if (!e.shiftKey) setAnchor(a)
     setActive({ row, col: to })
     dragging.current = true
+    if (!e.shiftKey) setMarquee({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
+  }
+
+  /** Ctrl+A : étend la sélection à toutes les colonnes des lignes déjà touchées (ou de la cellule active). */
+  const selectWholeRows = (): boolean => {
+    const touched = new Set<string>()
+    for (const k of selected) {
+      const row = k.slice(0, k.lastIndexOf('|'))
+      if (rows.includes(row)) touched.add(row)
+    }
+    if (active && rows.includes(active.row)) touched.add(active.row)
+    if (touched.size === 0 || cols.length === 0) return false
+    const n = new Set<string>()
+    for (const row of touched) for (const col of cols) n.add(key({ row, col }))
+    setSelected(n)
+    const first = rows.find((r) => touched.has(r))!
+    setAnchor({ row: first, col: cols[0] })
+    if (!active || !touched.has(active.row)) setActive({ row: first, col: cols[0] })
+    focus()
+    return true
+  }
+
+  /** Clic sur une période d'en-tête (mois, semaine, sprint, phase) : toutes les lignes sur ces colonnes. */
+  const selectCols = (list: string[], e: MouseEvent) => {
+    const shown = list.filter((c) => cols.includes(c))
+    if (shown.length === 0 || rows.length === 0) return
+    focus()
+    const n = e.ctrlKey || e.metaKey ? new Set(selected) : new Set<string>()
+    for (const row of rows) for (const col of shown) n.add(key({ row, col }))
+    setSelected(n)
+    setAnchor({ row: rows[0], col: shown[0] })
+    setActive({ row: rows[0], col: shown[0] })
   }
 
   const selectCol = (col: string, e: MouseEvent) => {
@@ -179,12 +259,24 @@ export function useGridSelection(rows: string[], cols: string[]) {
     selected,
     active: active && rowSet.has(active.row) && colSet.has(active.col) ? active : null,
     isSelected: (row: string, col: string) => selected.has(`${row}|${col}`),
+    /** Bords extérieurs du bloc sélectionné autour d'une cellule : classes « sel-t sel-b sel-l sel-r ». */
+    edges: (row: string, col: string) => {
+      if (!selected.has(`${row}|${col}`)) return ''
+      const r = rows.indexOf(row)
+      const c = cols.indexOf(col)
+      const has = (rr: number, cc: number) => rr >= 0 && cc >= 0 && rr < rows.length && cc < cols.length && selected.has(`${rows[rr]}|${cols[cc]}`)
+      return `${has(r - 1, c) ? '' : ' sel-t'}${has(r + 1, c) ? '' : ' sel-b'}${has(r, c - 1) ? '' : ' sel-l'}${has(r, c + 1) ? '' : ' sel-r'}`
+    },
+    marquee,
     isActive: (row: string, col: string) => active?.row === row && active.col === col,
     cellDown,
     cellEnter,
     selectRow,
     selectCol,
     selectRange,
+    selectWholeRows,
+    selectCols,
+    startFree,
     navKey,
     clear,
     cells,
@@ -311,6 +403,9 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
     } else if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault()
       void undoLast()
+    } else if (mod && e.key.toLowerCase() === 'a') {
+      e.preventDefault()
+      sel.selectWholeRows()
     } else if (sel.navKey(e)) {
       e.preventDefault()
     } else if (sel.active && (e.key === 'Enter' || e.key === 'F2')) {

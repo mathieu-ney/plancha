@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { fmtShort, type IsoDate } from '../domain/dates'
 import { describeUnplaced } from '../domain/paste'
 import { fmtNum } from './calendarUtils'
@@ -26,7 +27,18 @@ export function SelectionBar({
   const [preview, setPreview] = useState<Preview | null>(null)
   const [busy, setBusy] = useState(false)
   const { sum, count, mean } = clip.stats
-  if (count === 0) return null
+  const m = sel.marquee
+  const box =
+    m && (Math.abs(m.x1 - m.x0) > 4 || Math.abs(m.y1 - m.y0) > 4)
+      ? createPortal(
+          <div
+            className="sel-marquee"
+            style={{ left: Math.min(m.x0, m.x1), top: Math.min(m.y0, m.y1), width: Math.abs(m.x1 - m.x0), height: Math.abs(m.y1 - m.y0) }}
+          />,
+          document.body,
+        )
+      : null
+  if (count === 0) return box
 
   const runPreview = async (d: IsoDate) => {
     setBusy(true)
@@ -39,10 +51,11 @@ export function SelectionBar({
 
   return (
     <div className="selection-bar" role="status">
+      {box}
       <span>
         Somme <strong>{fmtNum(sum)} j</strong> · {count} cellule{count > 1 ? 's' : ''} · moyenne {fmtNum(Math.round(mean * 100) / 100)} j
       </span>
-      <span className="muted small">Ctrl + C copier · Ctrl + V coller · Ctrl + Z annuler{clip.undoCount ? ` (${clip.undoCount})` : ''} · Échap vider</span>
+      <span className="muted small">Ctrl + A toute la ligne · Ctrl + C copier · Ctrl + V coller · Ctrl + Z annuler{clip.undoCount ? ` (${clip.undoCount})` : ''} · Échap vider</span>
       {clip.canRepeat &&
         (until === null ? (
           <button type="button" className="btn small" onClick={() => setUntil(defaultUntil)}>

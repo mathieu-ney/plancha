@@ -178,7 +178,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
   const rowKeys: string[] = []
   for (const { role } of roles) {
-    rowKeys.push(`r:${role.id}`)
     if (!collapsed.has(role.id)) for (const r of visibleResources(role.id)) rowKeys.push(`g:${r.id}`)
   }
   const sel = useGridSelection(rowKeys, days)
@@ -209,10 +208,12 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     track: (p) => p,
   })
   const cellSel = (row: string, col: string) =>
-    `${sel.isSelected(row, col) ? ' sel' : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
+    `${sel.isSelected(row, col) ? ' sel' + sel.edges(row, col) : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
   const cellEvents = (row: string, col: string) => ({
     onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
     onMouseEnter: () => sel.cellEnter({ row, col }),
+    'data-row': row,
+    'data-col': col,
   })
 
   const label = filter ? prestaById.get(filter)?.label : undefined
@@ -254,7 +255,9 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
 
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
         <table className="cal">
-          <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)} />
+          <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)}
+            onRangeClick={(period, e) => sel.selectCols(period, e)}
+          />
           <tbody>
             {roles.map(({ role, strategy }) => {
               const folded = collapsed.has(role.id)
@@ -263,7 +266,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               return (
                 <Fragment key={role.id}>
                   <tr className="role-row">
-                    <th className="sticky selectable" onClick={(e) => sel.selectRow(`r:${role.id}`, e)}>
+                    <th className="sticky">
                       <span className="role-head">
                         <button
                           type="button"
@@ -313,20 +316,15 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                       const t = roleWeek.get(`${role.id}|${w.monday}`) ?? 0
                       const before = compareWeek?.get(`${role.id}|${w.monday}`) ?? 0
                       const delta = compareWeek ? t - before : 0
-                      const row = `r:${role.id}`
-                      const first = w.days[0]
-                      const last = w.days[w.days.length - 1]
                       const off = w.days.every((d) => holidays.has(d))
-                      const selected = w.days.some((d) => sel.isSelected(row, d))
                       const partial = w.days.length < 5 ? ` · ${w.days.length} j affiché${w.days.length > 1 ? 's' : ''}` : ''
                       return (
                         <td
                           key={w.monday}
                           colSpan={w.days.length}
-                          className={`role-week${off ? ' holiday' : ''}${selected ? ' sel' : ''}`}
+                          onMouseDown={sel.startFree}
+                          className={`role-week${off ? ' holiday' : ''}`}
                           title={`Semaine du ${fmtShort(w.monday)}${partial} : ${fmtNum(t)} j${compare ? ` (V${compare.number} : ${fmtNum(before)} j)` : ''}`}
-                          onMouseDown={(e) => sel.selectRange(row, first, last, e)}
-                          onMouseEnter={() => sel.cellEnter({ row, col: last })}
                         >
                           {t ? <span className="pv">{fmtNum(t)} j</span> : ''}
                           {Math.abs(delta) > 0.001 && (
@@ -400,10 +398,17 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                                 className="cell-input"
                                 defaultValue={editInit ?? (v ? fmtNum(v) : '')}
                                 aria-label={`${res.label} ${fmtShort(d)}`}
-                                onBlur={(e) => commit(res, d, e.target.value)}
+                                onBlur={(e) => e.currentTarget.dataset.done || commit(res, d, e.target.value)}
                                 onKeyDown={(e) => {
                                   e.stopPropagation()
                                   if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                                  // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
+                                  if (e.key.startsWith('Arrow')) {
+                                    e.preventDefault()
+                                    e.currentTarget.dataset.done = '1'
+                                    commit(res, d, e.currentTarget.value)
+                                    sel.navKey(e)
+                                  }
                                   if (e.key === 'Escape') {
                                     setEditing(null)
                                     setEditInit(undefined)
