@@ -11,7 +11,7 @@ import { getDb, resetWithDemoData as resetDb } from '../db/client'
 export { getOwnership, onOwnershipChange, takeOverDatabase, type DbOwnership } from '../db/client'
 import { LOCAL_SCHEMA } from '../db/migrations'
 import { spreadAllVersionsForDemo } from './allocation'
-import { staffDemo } from './staffing'
+import { lateLeaveDemo, staffDemo } from './staffing'
 import { actualsDemo } from './actuals'
 import { notifyChange } from './events'
 
@@ -22,6 +22,7 @@ export * from './plan'
 export * from './allocation'
 export * from './staffing'
 export * from './actuals'
+export * from './synthesis'
 export { onDataChange } from './events'
 export { friendlyError } from './sql'
 
@@ -48,6 +49,8 @@ export async function resetWithDemoData(): Promise<void> {
   await spreadAllVersionsForDemo()
   // Staffing de démo : des personnes reprennent les ressources génériques de la V2.
   await staffDemo()
+  // Congé saisi après le staffing : alerte « Charge sur un congé ».
+  await lateLeaveDemo()
   // Réalisé de démo : semaines validées jusqu’au 27/11, issues du staffing avec quelques écarts.
   await actualsDemo()
   notifyChange()

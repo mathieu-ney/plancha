@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  staffedOnLeave,
   clearHolidayOverride,
   createPerson,
   createRole,
@@ -21,7 +22,25 @@ import { addDays, fmtShort, fmtWeekday, isWeekend, todayIso, type IsoDate } from
 import { holidaySet, holidaysOfYear } from '../domain/holidays'
 import { Card, Field, IconButton } from '../ui/components'
 import { act, confirmAction, fmtDays } from '../ui/actions'
-import { useQuery } from '../ui/hooks'
+import { navigate, useQuery } from '../ui/hooks'
+
+/**
+ * Congé ou férié saisi sur des jours déjà staffés : la saisie est acceptée et
+ * l'application propose aussitôt d'aller déplacer la charge (SPEC §4.4).
+ */
+async function proposeMove(personId: string | null, from: IsoDate, to: IsoDate) {
+  const hits = await staffedOnLeave(personId, from, to)
+  if (hits.length === 0) return
+  const total = hits.reduce((t, h) => t + h.days, 0)
+  const projects = [...new Set(hits.map((h) => h.project))].join(', ')
+  if (
+    confirmAction(
+      `${fmtDays(total)} déjà staffé${total > 1 ? 's' : ''} sur ces jours (${projects}). Ouvrir les alertes du projet pour déplacer cette charge ?`,
+    )
+  ) {
+    navigate(`/p/${hits[0].project_id}/syntheses/alertes`)
+  }
+}
 
 /** Référentiel commun à tous les projets : rôles, personnes, congés, jours fériés. */
 export function ReferentialScreen() {
@@ -253,6 +272,7 @@ function TimeOffCard() {
     if (await act(setTimeOffPeriod(personId, start, to, d, holidays), d > 0 ? 'Congé enregistré.' : 'Congé effacé.')) {
       setStart('')
       setEnd('')
+      if (d > 0) await proposeMove(personId, start, to)
     }
   }
 
@@ -359,6 +379,7 @@ function HolidaysCard() {
     if (await act(setHolidayOverride(date, 'added', label.trim() || 'Jour férié'))) {
       setDate('')
       setLabel('')
+      await proposeMove(null, date, date)
     }
   }
 

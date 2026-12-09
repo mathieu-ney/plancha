@@ -37,7 +37,8 @@ const validDay = (v: string) => {
 }
 
 /** Réalisé (SPEC §3.5, §5) : saisie et validation hebdomadaires par le chef de projet ; coûts hors équipe réels. */
-export function RealiseScreen({ projectId }: { projectId: string }) {
+/** `focus` : semaine à ouvrir d'emblée (lien depuis les Alertes). */
+export function RealiseScreen({ projectId, focus }: { projectId: string; focus?: IsoDate }) {
   const { data: settings } = useQuery(() => getProjectSettings(projectId), [projectId])
   const { data: prestations } = useQuery(() => listPrestations(projectId), [projectId])
   const { data: overrides } = useQuery(listHolidayOverrides, [])
@@ -45,8 +46,9 @@ export function RealiseScreen({ projectId }: { projectId: string }) {
   if (!settings || !prestations || !overrides || !statuses) return <div className="muted">Chargement…</div>
   return (
     <RealiseView
-      key={projectId}
+      key={`${projectId}|${focus ?? ''}`}
       projectId={projectId}
+      focus={focus}
       settings={settings}
       prestations={prestations}
       holidays={holidaySet(settings.project.start_date, settings.project.end_date, overrides)}
@@ -57,12 +59,14 @@ export function RealiseScreen({ projectId }: { projectId: string }) {
 
 function RealiseView({
   projectId,
+  focus,
   settings,
   prestations,
   holidays,
   statuses,
 }: {
   projectId: string
+  focus?: IsoDate
   settings: ProjectSettings
   prestations: PrestationInfo[]
   holidays: Set<IsoDate>
@@ -76,6 +80,7 @@ function RealiseView({
 
   // Semaine proposée : la plus ancienne semaine écoulée encore à valider, sinon la semaine en cours.
   const [week, setWeek] = useState<IsoDate>(() => {
+    if (focus) return mondayOf(focus)
     const byWeek = new Map(statuses.map((s) => [s.week_start, s]))
     for (let w = firstWeek; w < thisWeek && w <= lastWeek; w = addWeeks(w, 1)) {
       const s = byWeek.get(w)

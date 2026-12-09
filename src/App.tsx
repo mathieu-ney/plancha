@@ -3,10 +3,10 @@ import { listProjects, resetWithDemoData, takeOverDatabase } from './data'
 import { ProjectsScreen } from './screens/ProjectsScreen'
 import { ReferentialScreen } from './screens/ReferentialScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
-import { PlaceholderScreen } from './screens/PlaceholderScreen'
 import { PlanScreen } from './screens/PlanScreen'
 import { StaffingScreen } from './screens/StaffingScreen'
 import { RealiseScreen } from './screens/RealiseScreen'
+import { SynthesesScreen } from './screens/SynthesesScreen'
 import { ToastHost } from './ui/components'
 import { act, confirmAction } from './ui/actions'
 import { navigate, useDbOwnership, useQuery, useRoute } from './ui/hooks'
@@ -52,6 +52,8 @@ function Workspace() {
   const parts = route.split('/').filter(Boolean)
   const projectId = parts[0] === 'p' ? parts[1] : undefined
   const section = projectId ? (parts[2] ?? 'plan') : parts[0]
+  const sub = projectId ? parts[3] : undefined
+  const focusDate = sub && /^\d{4}-\d{2}-\d{2}$/.test(sub) ? sub : undefined
 
   const { data: projects } = useQuery(listProjects, [])
   const [busy, setBusy] = useState(false)
@@ -65,18 +67,17 @@ function Workspace() {
 
   let screen
   if (projectId) {
-    const nav = PROJECT_NAV.find((n) => n.slug === section)
     screen =
       section === 'parametres' ? (
         <SettingsScreen projectId={projectId} />
       ) : section === 'plan' ? (
         <PlanScreen projectId={projectId} />
       ) : section === 'staffing' ? (
-        <StaffingScreen projectId={projectId} />
+        <StaffingScreen projectId={projectId} focus={focusDate} />
       ) : section === 'realise' ? (
-        <RealiseScreen projectId={projectId} />
-      ) : nav ? (
-        <PlaceholderScreen title={nav.label} projectId={projectId} />
+        <RealiseScreen projectId={projectId} focus={focusDate} />
+      ) : section === 'syntheses' ? (
+        <SynthesesScreen projectId={projectId} view={sub === 'alertes' ? 'alertes' : 'projet'} />
       ) : null
   } else if (section === 'referentiel') {
     screen = <ReferentialScreen />

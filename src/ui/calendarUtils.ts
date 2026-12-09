@@ -9,10 +9,10 @@ export const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFra
 export const weekNumber = isoWeek
 
 /** Fenêtre affichée : WEEKS semaines de jours ouvrés (lun → ven) à partir d'un lundi. */
-export function useCalendarWindow(project: { start_date: IsoDate; end_date: IsoDate }) {
+export function useCalendarWindow(project: { start_date: IsoDate; end_date: IsoDate }, focus?: IsoDate) {
   const today = todayIso()
   const [start, setStart] = useState<IsoDate>(() =>
-    mondayOf(today >= project.start_date && today <= project.end_date ? today : project.start_date),
+    mondayOf(focus ?? (today >= project.start_date && today <= project.end_date ? today : project.start_date)),
   )
   const days = useMemo(() => {
     const out: IsoDate[] = []

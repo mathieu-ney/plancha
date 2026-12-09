@@ -31,7 +31,8 @@ const SCALES: { value: Scale; label: string }[] = [
 const name = (m: Member) => `${m.person.first_name} ${m.person.last_name}`
 
 /** Staffing (SPEC §3.4, §5) : personnes nommées par rôle, comparées à la version de référence du plan. */
-export function StaffingScreen({ projectId }: { projectId: string }) {
+/** `focus` : date à afficher d'emblée (lien depuis les Alertes). */
+export function StaffingScreen({ projectId, focus }: { projectId: string; focus?: IsoDate }) {
   const { data: settings } = useQuery(() => getProjectSettings(projectId), [projectId])
   const { data: prestations } = useQuery(() => listPrestations(projectId), [projectId])
   const { data: overrides } = useQuery(listHolidayOverrides, [])
@@ -40,8 +41,9 @@ export function StaffingScreen({ projectId }: { projectId: string }) {
   const holidays = holidaySet(settings.project.start_date, settings.project.end_date, overrides)
   return (
     <StaffingView
-      key={projectId}
+      key={`${projectId}|${focus ?? ''}`}
       projectId={projectId}
+      focus={focus}
       settings={settings}
       prestations={prestations}
       staffing={staffing}
@@ -52,6 +54,7 @@ export function StaffingScreen({ projectId }: { projectId: string }) {
 
 type ViewProps = {
   projectId: string
+  focus?: IsoDate
   settings: ProjectSettings
   prestations: PrestationInfo[]
   staffing: StaffingData
@@ -61,9 +64,9 @@ type ViewProps = {
 type Assigning = { genericId: string; personId: string; from: IsoDate; to: IsoDate }
 type PeriodForm = { personId: string; prestationId: string; from: IsoDate; to: IsoDate; perDay: string }
 
-function StaffingView({ projectId, settings, prestations, staffing, holidays }: ViewProps) {
+function StaffingView({ projectId, focus, settings, prestations, staffing, holidays }: ViewProps) {
   const { project, phases, sprints, members } = settings
-  const { start, setStart, days, today } = useCalendarWindow(project)
+  const { start, setStart, days, today } = useCalendarWindow(project, focus)
   const [scale, setScale] = useState<Scale>('day')
   const [filter, setFilter] = useState('')
   const [editing, setEditing] = useState<string | null>(null)

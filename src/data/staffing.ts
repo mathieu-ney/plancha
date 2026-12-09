@@ -8,9 +8,11 @@
  * couverture des ressources génériques), puis réécrivent les jours touchés.
  */
 import type { Transaction } from '@electric-sql/pglite'
-import { eachDay, fmtShort, isWeekend, type IsoDate } from '../domain/dates'
+import { getDb } from '../db/client'
+import { addDays, eachDay, fmtShort, isWeekend, type IsoDate } from '../domain/dates'
 import { holidaySet } from '../domain/holidays'
 import { coverDay, imputeStaffing, type CoverageSlot } from '../domain/staffing'
+import { trimToCapacity } from '../domain/synthesis'
 import type { PlanVersion } from './plan'
 import { select, writeTx } from './sql'
 
@@ -318,7 +320,8 @@ class StaffingModel {
     return { placed: add, missing: want - add }
   }
 
-  private applyParts(personId: string, date: IsoDate, parts: Map<string, number>, prefer: string) {
+  /** Remplace la charge d'un jour par des parts données (quarts par prestation). */
+  applyParts(personId: string, date: IsoDate, parts: Map<string, number>, prefer?: string) {
     const roleId = this.role(personId)
     const generics = this.resources
       .filter((g) => g.role_id === roleId)
@@ -332,6 +335,22 @@ class StaffingModel {
     this.rows.set(key, rows)
     for (const r of rows) this.addTotal(personId, r.prestationId, r.q)
     this.touched.add(key)
+  }
+
+  /** Dates de la phase d'une prestation. */
+  phaseRange(prestationId: string): { s: IsoDate; e: IsoDate } | undefined {
+    return this.phases.find((p) => p.id === this.prestaPhase.get(prestationId))
+  }
+
+  /** Membres du projet ayant ce rôle. */
+  membersOfRole(roleId: string): string[] {
+    return [...this.roleOf].filter(([, r]) => r === roleId).map(([p]) => p)
+  }
+
+  /** Quarts encore libres pour la personne ce jour-là sur ce projet. */
+  free(personId: string, date: IsoDate): number {
+    const used = [...this.partsOf(personId, date).values()].reduce((a, b) => a + b, 0)
+    return Math.max(0, this.capacity(personId, date) - used)
   }
 
   /** Jours où une ressource générique porte une charge planifiée. */
@@ -509,5 +528,136 @@ export async function staffDemo(): Promise<void> {
       for (const d of m.plannedDays(g[0].id)) if (!until || d <= until) m.cover(person[0].id, g[0].id, d)
     }
     await m.flush(tx)
+  })
+}
+
+// ───────────── Déplacer… (charge sur un congé ou un férié) ─────────────
+
+export type LeaveMoveTarget = { kind: 'later' } | { kind: 'person'; personId: string }
+
+export type LeaveMovePlan = {
+  /** Jours à déplacer, au total. */
+  excess: number
+  placed: number
+  missing: number
+  /** Dates où la charge est replacée. */
+  to: IsoDate[]
+}
+
+/**
+ * Déplace la charge qui dépasse la capacité d'une personne (congé ou férié
+ * saisi après coup) sur les jours donnés : plus tard (même personne et même
+ * prestation, prochains jours disponibles dans la phase) ou sur une autre
+ * personne du même rôle, les mêmes jours. Ce qui ne trouve pas de place est
+ * retiré et signalé : il réapparaît dans l'alerte « Total différent du plan ».
+ */
+function planLeaveMove(m: StaffingModel, personId: string, dates: IsoDate[], target: LeaveMoveTarget): LeaveMovePlan {
+  const role = m.role(personId)
+  if (target.kind === 'person' && m.role(target.personId) !== role) throw new Error('La personne choisie n’a pas le même rôle.')
+  const sorted = [...dates].sort()
+  let excess = 0
+  let placed = 0
+  const to = new Set<IsoDate>()
+  for (const d of sorted) {
+    const { kept, removed } = trimToCapacity(m.partsOf(personId, d), m.capacity(personId, d))
+    if (removed.size === 0) continue
+    m.applyParts(personId, d, kept)
+    for (const [p, q] of removed) {
+      excess += q
+      let left = q
+      if (target.kind === 'person') {
+        const take = Math.min(left, m.free(target.personId, d))
+        if (take > 0) {
+          const parts = m.partsOf(target.personId, d)
+          m.applyParts(target.personId, d, parts.set(p, (parts.get(p) ?? 0) + take))
+          to.add(d)
+          left -= take
+        }
+      } else {
+        const phase = m.phaseRange(p)
+        if (!phase) continue
+        for (let x = addDays(sorted[sorted.length - 1], 1); x <= phase.e && left > 0; x = addDays(x, 1)) {
+          if (x < phase.s) continue
+          const take = Math.min(left, m.free(personId, x))
+          if (take <= 0) continue
+          const parts = m.partsOf(personId, x)
+          m.applyParts(personId, x, parts.set(p, (parts.get(p) ?? 0) + take))
+          to.add(x)
+          left -= take
+        }
+      }
+      placed += q - left
+    }
+  }
+  return { excess: excess / 4, placed: placed / 4, missing: (excess - placed) / 4, to: [...to].sort() }
+}
+
+/** Aperçu du déplacement, sans rien écrire : plus tard, et pour chaque autre personne du même rôle. */
+export async function previewLeaveMove(
+  projectId: string,
+  personId: string,
+  dates: IsoDate[],
+): Promise<{ later: LeaveMovePlan; others: { personId: string; plan: LeaveMovePlan }[] }> {
+  const db = await getDb()
+  return db.transaction(async (tx) => {
+    const later = planLeaveMove(await StaffingModel.load(tx, projectId), personId, dates, { kind: 'later' })
+    const base = await StaffingModel.load(tx, projectId)
+    const others: { personId: string; plan: LeaveMovePlan }[] = []
+    for (const other of base.membersOfRole(base.role(personId))) {
+      if (other === personId) continue
+      others.push({ personId: other, plan: planLeaveMove(await StaffingModel.load(tx, projectId), personId, dates, { kind: 'person', personId: other }) })
+    }
+    others.sort((a, b) => b.plan.placed - a.plan.placed)
+    // Lecture seule : les modèles ne sont pas écrits (pas de flush).
+    return { later, others }
+  })
+}
+
+export function moveLeaveLoad(projectId: string, personId: string, dates: IsoDate[], target: LeaveMoveTarget): Promise<string> {
+  return writeTx(async (tx) => {
+    const m = await StaffingModel.load(tx, projectId)
+    const r = planLeaveMove(m, personId, dates, target)
+    if (r.excess === 0) return 'Rien à déplacer.'
+    await m.flush(tx)
+    const where = r.to.length ? ` (${r.to.length > 1 ? `du ${fmtShort(r.to[0])} au ${fmtShort(r.to[r.to.length - 1])}` : `le ${fmtShort(r.to[0])}`})` : ''
+    return `${fmtQ(r.placed * 4)} j déplacé${r.placed > 1 ? 's' : ''}${where}.${r.missing ? ` ${fmtQ(r.missing * 4)} j sans place : ils restent à staffer.` : ''}`
+  })
+}
+
+/** Charge staffée tombant sur des congés ou des fériés, tous projets : pour proposer aussitôt de la déplacer. */
+export async function staffedOnLeave(
+  personId: string | null,
+  from: IsoDate,
+  to: IsoDate,
+): Promise<{ project_id: string; project: string; person_id: string; days: number }[]> {
+  return select(
+    `select d.project_id, p.name as project, d.person_id, sum(d.load - d.cap)::float8 as days
+     from (
+       select s.project_id, s.person_id, s.date, sum(s.days) as load,
+              case when h.date is not null then 0 else 1 - coalesce(max(t.days), 0) end as cap
+       from staffed_load s
+       left join time_off t on t.person_id = s.person_id and t.date = s.date
+       left join holiday_override h on h.date = s.date and h.kind = 'added'
+       where ($1::uuid is null or s.person_id = $1) and s.date between $2 and $3
+       group by s.project_id, s.person_id, s.date, h.date
+     ) d join project p on p.id = d.project_id
+     where d.load > d.cap
+     group by d.project_id, p.name, d.person_id`,
+    [personId, from, to],
+  )
+}
+
+/**
+ * Démo : congé de Léa Fontaine posé après coup (17–18/12) sur des jours déjà
+ * staffés, pour montrer l'alerte « Charge sur un congé » et l'action Déplacer….
+ */
+export async function lateLeaveDemo(): Promise<void> {
+  await writeTx(async (tx) => {
+    await tx.query(
+      `insert into time_off (person_id, date, days)
+       select p.id, d::date, 1 from person p, unnest(array['2026-12-17', '2026-12-18']) d
+       where p.first_name = 'Léa' and p.last_name = 'Fontaine'
+       on conflict (person_id, date) do update set days = excluded.days`,
+    )
   })
 }
