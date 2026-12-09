@@ -191,15 +191,6 @@ function VersionBar({
 
   return (
     <div className="page-head" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-      <h1>Plan de charge</h1>
-      <div className="seg" role="tablist" aria-label="Vue">
-        <button type="button" className={view === 'table' ? 'active' : ''} onClick={() => onView('table')}>
-          Tableau
-        </button>
-        <button type="button" className={view === 'calendar' ? 'active' : ''} onClick={() => onView('calendar')}>
-          Calendrier
-        </button>
-      </div>
       <div className="versions" role="tablist" aria-label="Versions du plan">
         {versions.map((v) => (
           <button
@@ -217,6 +208,14 @@ function VersionBar({
         ))}
       </div>
       <div className="actions">
+        <div className="seg" role="tablist" aria-label="Vue">
+          <button type="button" className={view === 'table' ? 'active' : ''} onClick={() => onView('table')}>
+            Tableau
+          </button>
+          <button type="button" className={view === 'calendar' ? 'active' : ''} onClick={() => onView('calendar')}>
+            Calendrier
+          </button>
+        </div>
         {!draft && (
           <button type="button" className="btn primary" onClick={create}>
             Nouvelle version
@@ -483,11 +482,13 @@ function MoneyTail({ f, ref_, threshold }: { f: Figures; ref_: Figures | undefin
         {f.cjmMissing && <span className="warn-mark"> ⚠</span>}
       </td>
       <td className="num">{f.extraCost ? fmtEur(f.extraCost) : <span className="muted">·</span>}</td>
-      <td className={`num margin ${rateClass(f.rate, threshold)}`}>
+      <td className="num">
         {fmtEur(f.margin)}
         <Delta value={f.margin} ref_={ref_?.margin} eur />
       </td>
-      <td className={`num margin ${rateClass(f.rate, threshold)}`}>{fmtPct(f.rate)}</td>
+      <td className="num">
+        <span className={`rate-pill ${rateClass(f.rate, threshold)}`}>{fmtPct(f.rate)}</span>
+      </td>
     </>
   )
 }

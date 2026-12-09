@@ -37,7 +37,7 @@ import { Card, Field, IconButton } from '../ui/components'
 import { act, confirmAction, fmtEur, parseNum } from '../ui/actions'
 import { navigate, useQuery } from '../ui/hooks'
 
-const PHASE_COLORS = ['#4338ca', '#6d5bd0', '#8b7fd9', '#5b6170', '#3a7ca5', '#7a6a9b', '#44506a']
+const PHASE_COLORS = ['#e8e6fb', '#ded2fc', '#cdbdfa', '#bcaaf7', '#a99af0', '#d9d4f7', '#c4bbf4']
 
 /** ⚙ Paramètres : une seule page en cartes, enregistrement automatique (SPEC §5). */
 export function SettingsScreen({ projectId }: { projectId: string }) {

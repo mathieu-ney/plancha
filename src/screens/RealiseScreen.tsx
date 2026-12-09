@@ -92,15 +92,6 @@ function RealiseView({
 
   return (
     <div className="stack">
-      <div className="page-head" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-        <h1>Réalisé</h1>
-        <span className="sub">Saisi et validé par le chef de projet, semaine par semaine, à partir du staffing.</span>
-        {data?.reference && (
-          <span className="muted">
-            Référence : plan <strong>V{data.reference.number}</strong>
-          </span>
-        )}
-      </div>
       <WeekStrip
         statuses={statuses}
         first={firstWeek}
@@ -109,6 +100,7 @@ function RealiseView({
         week={week}
         memberCount={settings.members.filter((m) => m.person.active).length}
         onPick={setWeek}
+        reference={data?.reference?.number}
       />
       {data ? (
         <WeekCard
@@ -117,7 +109,6 @@ function RealiseView({
           prestations={prestations}
           holidays={holidays}
           week={week}
-          setWeek={setWeek}
           thisWeek={thisWeek}
           data={data}
         />
@@ -129,7 +120,10 @@ function RealiseView({
   )
 }
 
-/** Frise des semaines du projet : validées, en cours, à valider. */
+/** Nombre de semaines affichées dans la frise. */
+const STRIP = 8
+
+/** Frise des semaines du projet (fenêtre autour de la semaine choisie) : validées, en cours, à valider. */
 function WeekStrip({
   statuses,
   first,
@@ -138,6 +132,7 @@ function WeekStrip({
   week,
   memberCount,
   onPick,
+  reference,
 }: {
   statuses: WeekStatus[]
   first: IsoDate
@@ -146,44 +141,99 @@ function WeekStrip({
   week: IsoDate
   memberCount: number
   onPick: (w: IsoDate) => void
+  reference: number | undefined
 }) {
   const byWeek = new Map(statuses.map((s) => [s.week_start, s]))
-  const weeks: IsoDate[] = []
-  for (let w = first; w <= last; w = addWeeks(w, 1)) weeks.push(w)
+  const all: IsoDate[] = []
+  for (let w = first; w <= last; w = addWeeks(w, 1)) all.push(w)
+  const at = Math.max(0, all.indexOf(week))
+  const from = Math.max(0, Math.min(at - Math.floor(STRIP / 2) + 1, all.length - STRIP))
+  const weeks = all.slice(from, from + STRIP)
   return (
-    <div className="week-strip" role="tablist" aria-label="Semaines">
-      {weeks.map((w) => {
-        const s = byWeek.get(w)
-        const expected = Math.max(s?.staffed_people ?? 0, (s?.validated ?? 0) + (s?.entered ?? 0))
-        const future = w > thisWeek
-        const state = future
-          ? 'future'
-          : s && expected > 0 && s.validated >= expected
-            ? 'done'
-            : s && (s.validated > 0 || s.entered > 0)
-              ? 'partial'
-              : expected > 0 && w < thisWeek
-                ? 'todo'
-                : 'empty'
-        const title = future
-          ? 'Semaine à venir'
-          : `${s?.validated ?? 0} validée(s) sur ${expected || memberCount} personne(s)${s?.entered ? ` · ${s.entered} en cours de saisie` : ''}`
-        return (
-          <button
-            key={w}
-            type="button"
-            role="tab"
-            aria-selected={w === week}
-            className={`wk ${state} ${w === week ? 'active' : ''} ${w === thisWeek ? 'now' : ''}`}
-            title={`Semaine du ${fmtShort(w)} · ${title}`}
-            onClick={() => onPick(w)}
-          >
-            S{weekNumber(w)}
-          </button>
-        )
-      })}
+    <div className="week-strip-bar">
+      <button
+        type="button"
+        className="btn"
+        aria-label="Semaine précédente"
+        disabled={week <= first}
+        onClick={() => onPick(addWeeks(week, -1))}
+      >
+        ‹
+      </button>
+      <div className="week-strip" role="tablist" aria-label="Semaines">
+        {weeks.map((w) => {
+          const s = byWeek.get(w)
+          const expected = Math.max(s?.staffed_people ?? 0, (s?.validated ?? 0) + (s?.entered ?? 0))
+          const future = w > thisWeek
+          const done = !!s && expected > 0 && s.validated >= expected
+          const state = future
+            ? 'future'
+            : done
+              ? 'done'
+              : w === thisWeek
+                ? 'now'
+                : s && (s.validated > 0 || s.entered > 0)
+                  ? 'partial'
+                  : expected > 0
+                    ? 'todo'
+                    : 'empty'
+          const status = future
+            ? 'À venir'
+            : done
+              ? `✓ ${s.validated}/${expected}`
+              : state === 'now'
+                ? 'En cours'
+                : expected > 0
+                  ? `${s?.validated ?? 0}/${expected}`
+                  : '—'
+          const title = future
+            ? 'Semaine à venir'
+            : `${s?.validated ?? 0} validée(s) sur ${expected || memberCount} personne(s)${s?.entered ? ` · ${s.entered} en cours de saisie` : ''}`
+          return (
+            <button
+              key={w}
+              type="button"
+              role="tab"
+              aria-selected={w === week}
+              className={`wk ${state} ${w === week ? 'active' : ''}`}
+              title={`Semaine du ${fmtShort(w)} · ${title}`}
+              onClick={() => onPick(w)}
+            >
+              <b>S{weekNumber(w)}</b>
+              <small>{fmtShort(w).slice(0, 5)}</small>
+              <i>{status}</i>
+            </button>
+          )
+        })}
+      </div>
+      <button
+        type="button"
+        className="btn"
+        aria-label="Semaine suivante"
+        disabled={week >= last}
+        onClick={() => onPick(addWeeks(week, 1))}
+      >
+        ›
+      </button>
+      {week !== thisWeek && thisWeek >= first && thisWeek <= last && (
+        <button type="button" className="btn ghost" onClick={() => onPick(thisWeek)}>
+          Cette semaine
+        </button>
+      )}
+      <span className="spacer" />
+      <span className="muted small-12">
+        Saisi et validé par le chef de projet, à partir du staffing{reference ? ` · référence plan V${reference}` : ''}
+      </span>
     </div>
   )
+}
+
+const FMT_DAY = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', timeZone: 'UTC' })
+const dayLabel = (d: IsoDate) => FMT_DAY.format(new Date(`${d}T00:00:00Z`))
+
+function GapPill({ value }: { value: number }) {
+  if (Math.abs(value) < 0.001) return <span className="gap-pill eq">=</span>
+  return <span className={`gap-pill ${value > 0 ? 'up' : 'dn'}`}>{`${value > 0 ? '+' : '−'}${fmtNum(Math.abs(value))}`}</span>
 }
 
 function WeekCard({
@@ -192,7 +242,6 @@ function WeekCard({
   prestations,
   holidays,
   week,
-  setWeek,
   thisWeek,
   data,
 }: {
@@ -201,7 +250,6 @@ function WeekCard({
   prestations: PrestationInfo[]
   holidays: Set<IsoDate>
   week: IsoDate
-  setWeek: (w: IsoDate) => void
   thisWeek: IsoDate
   data: ActualWeekData
 }) {
@@ -209,7 +257,7 @@ function WeekCard({
   const future = week > thisWeek
   const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
   const phaseName = (pid: string) => settings.phases.find((ph) => ph.id === prestaById.get(pid)?.phase_id)?.name
-  const roleCode = (id: string) => settings.roles.find((r) => r.role.id === id)?.role.code
+  const roleLabel = (id: string) => settings.roles.find((r) => r.role.id === id)?.role.label
   const [extras, setExtras] = useState<Map<string, string[]>>(new Map())
 
   // Personnes : membres actifs, plus toute personne ayant du staffing ou du réalisé cette semaine.
@@ -221,197 +269,221 @@ function WeekCard({
   )
   const stateOf = (pid: string): WeekState => data.state.get(pid) ?? 'suggested'
   const timeOff = new Map(data.timeOff.map((t) => [`${t.person_id}|${t.date}`, t.days]))
-  const toValidate = people.filter((m) => stateOf(m.person.id) !== 'validated')
-  const validatedCount = people.length - toValidate.length
+  const staffedDay = new Map(data.staffed.map((s) => [`${s.person_id}|${s.prestation_id}|${s.date}`, s.days]))
+  const keyDates = (d: IsoDate) => settings.keyDates.filter((k) => k.date === d)
 
-  const teamTotal = { actual: 0, staffed: 0 }
+  const rows = people.map((m) => {
+    const pid = m.person.id
+    const state = stateOf(pid)
+    const lines = personWeek(
+      state,
+      data.staffed.filter((s) => s.person_id === pid).map((s) => ({ prestationId: s.prestation_id, date: s.date, days: s.days })),
+      data.actual.filter((a) => a.person_id === pid).map((a) => ({ prestationId: a.prestation_id, date: a.date, days: a.days })),
+      extras.get(pid) ?? [],
+    )
+    return { m, pid, state, lines }
+  })
+  const toValidate = rows.filter((r) => r.state !== 'validated')
+  const validatedCount = rows.length - toValidate.length
+  const team = rows.reduce(
+    (t, r) => ({
+      actual: t.actual + r.lines.reduce((s, l) => s + l.total, 0),
+      staffed: t.staffed + r.lines.reduce((s, l) => s + l.staffed, 0),
+    }),
+    { actual: 0, staffed: 0 },
+  )
+  const validateAll = () =>
+    act(
+      validateWeek(
+        projectId,
+        week,
+        toValidate.map((r) => r.pid),
+      ),
+      `Semaine ${weekNumber(week)} validée pour ${toValidate.length} personne(s).`,
+    )
 
   return (
-    <Card
-      title={
-        <span className="week-title">
-          <button type="button" className="btn small" onClick={() => setWeek(addWeeks(week, -1))} aria-label="Semaine précédente">
-            ‹
-          </button>
-          Semaine {weekNumber(week)} · du {fmtShort(week)} au {fmtShort(days[4])}
-          <button type="button" className="btn small" onClick={() => setWeek(addWeeks(week, 1))} aria-label="Semaine suivante">
-            ›
-          </button>
-          {week !== thisWeek && (
-            <button type="button" className="btn ghost small" onClick={() => setWeek(thisWeek)}>
-              Cette semaine
-            </button>
-          )}
-        </span>
-      }
-      hint={future ? 'Semaine à venir : rien à saisir.' : `${validatedCount} / ${people.length} validée(s)`}
-      actions={
-        !future &&
-        toValidate.length > 0 && (
-          <button
-            type="button"
-            className="btn primary small"
-            onClick={() =>
-              act(
-                validateWeek(
-                  projectId,
-                  week,
-                  toValidate.map((m) => m.person.id),
-                ),
-                `Semaine ${weekNumber(week)} validée pour ${toValidate.length} personne(s).`,
-              )
-            }
-          >
-            Valider la semaine ({toValidate.length})
-          </button>
-        )
-      }
-      flush
-    >
-      {!data.reference && (
-        <div className="notice warn" style={{ margin: 10 }}>
-          ⚠ Aucune version du plan n’est enregistrée : pas de staffing à proposer.
+    <>
+      <div className="card kpis">
+        <div className="kpi">
+          <small>
+            Semaine {weekNumber(week)} · {dayLabel(week)} – {dayLabel(days[4])}
+          </small>
+          <b className="kpi-week">{future ? 'À venir' : `${validatedCount} / ${rows.length} validées`}</b>
         </div>
-      )}
-      <table className="t realise">
-        <thead>
-          <tr>
-            <th style={{ minWidth: 260 }}>Personne · prestation</th>
-            {days.map((d, i) => (
-              <th key={d} className={`num day ${holidays.has(d) ? 'holiday' : ''}`} title={holidays.has(d) ? 'Férié' : undefined}>
-                {DOW[i]} {Number(d.slice(8))}
+        <div className="kpi">
+          <small>Réalisé (validé + pré-rempli)</small>
+          <b>{fmtNum(team.actual)} j</b>
+        </div>
+        <div className="kpi">
+          <small>Staffé</small>
+          <b>
+            {fmtNum(team.staffed)} j
+            {Math.abs(team.actual - team.staffed) > 0.001 && (
+              <em className={team.actual < team.staffed ? 'dn' : 'up'}>
+                {team.actual > team.staffed ? '+' : '−'}
+                {fmtNum(Math.abs(team.actual - team.staffed))} j
+              </em>
+            )}
+          </b>
+        </div>
+        <span className="spacer" />
+        {future ? (
+          <span className="muted">Semaine à venir : rien à saisir.</span>
+        ) : toValidate.length > 0 ? (
+          <button type="button" className="btn primary" onClick={validateAll}>
+            {toValidate.length === rows.length ? 'Valider la semaine' : `Valider ${toValidate.length === 1 ? 'la restante' : `les ${toValidate.length} restantes`}`}
+          </button>
+        ) : (
+          <span className="chip ok">✓ Semaine entièrement validée</span>
+        )}
+      </div>
+
+      <div className="card realise-card">
+        {!data.reference && (
+          <div className="notice warn" style={{ margin: 10 }}>
+            ⚠ Aucune version du plan n’est enregistrée : pas de staffing à proposer.
+          </div>
+        )}
+        <table className="t realise">
+          <thead>
+            <tr>
+              <th style={{ width: 190 }}>Personne</th>
+              <th style={{ minWidth: 230 }}>Prestation</th>
+              {days.map((d, i) => (
+                <th key={d} className={`day ${holidays.has(d) ? 'holiday' : ''}`} title={holidays.has(d) ? 'Férié' : undefined}>
+                  <span className="dh">
+                    {DOW[i]} {fmtShort(d).slice(0, 5)}
+                  </span>
+                  {keyDates(d).map((k) => (
+                    <span key={k.id} className="kd-flag" title={k.label}>
+                      <i />
+                      {k.label}
+                    </span>
+                  ))}
+                </th>
+              ))}
+              <th className="num">Réalisé</th>
+              <th className="num" title="Staffé sur la semaine (repère)">
+                Staffé
               </th>
-            ))}
-            <th className="num">Réalisé</th>
-            <th className="num" title="Staffé sur la semaine (repère)">
-              Staffé
-            </th>
-            <th>État</th>
-          </tr>
-        </thead>
-        <tbody>
-          {people.map((m) => {
-            const pid = m.person.id
-            const state = stateOf(pid)
-            const lines = personWeek(
-              state,
-              data.staffed.filter((s) => s.person_id === pid).map((s) => ({ prestationId: s.prestation_id, date: s.date, days: s.days })),
-              data.actual.filter((a) => a.person_id === pid).map((a) => ({ prestationId: a.prestation_id, date: a.date, days: a.days })),
-              extras.get(pid) ?? [],
-            )
+              <th className="num">Écart</th>
+              <th>Validation</th>
+            </tr>
+          </thead>
+          {rows.map(({ m, pid, state, lines }) => {
             const editable = !future && state !== 'validated'
-            const dayTotal = (d: IsoDate) => lines.reduce((s, l) => s + (l.days.get(d) ?? 0), 0)
-            const total = lines.reduce((s, l) => s + l.total, 0)
-            const staffed = lines.reduce((s, l) => s + l.staffed, 0)
-            teamTotal.actual += total
-            teamTotal.staffed += staffed
             const free = data.prestationIds.filter((p) => !lines.some((l) => l.prestationId === p))
+            const validation =
+              state === 'validated' ? (
+                <span className="state-cell">
+                  <span className="chip ok">✓ Validée</span>
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() =>
+                      confirmAction(`Rouvrir la semaine ${weekNumber(week)} de ${name(m)} ? Elle ne comptera plus dans le consommé tant qu’elle n’est pas revalidée.`) &&
+                      act(reopenWeek(projectId, pid, week))
+                    }
+                  >
+                    Rouvrir
+                  </button>
+                </span>
+              ) : future ? (
+                <span className="muted">à venir</span>
+              ) : (
+                <span className="state-cell">
+                  <button type="button" className="btn primary small" onClick={() => act(validateWeek(projectId, week, [pid]))}>
+                    Valider la semaine
+                  </button>
+                  <small className="muted">{state === 'entered' ? 'Modifiée, non validée' : 'Pré-remplie depuis le staffing'}</small>
+                  {state === 'entered' && (
+                    <button
+                      type="button"
+                      className="link"
+                      title="Abandonner la saisie et reprendre la proposition du staffing"
+                      onClick={() =>
+                        confirmAction(`Abandonner la saisie de ${name(m)} pour cette semaine et reprendre le staffing ?`) &&
+                        act(resetWeekToStaffing(projectId, pid, week))
+                      }
+                    >
+                      Reprendre le staffing
+                    </button>
+                  )}
+                </span>
+              )
+            const who = (
+              <td className="who">
+                <b>{name(m)}</b>
+                <small>{roleLabel(m.role_id)}</small>
+              </td>
+            )
             return (
-              <Fragment key={pid}>
-                <tr className={`person-head ${state}`}>
-                  <td>
-                    <strong>{name(m)}</strong> <span className="muted">{roleCode(m.role_id)}</span>
-                  </td>
-                  {days.map((d) => {
-                    const off = timeOff.get(`${pid}|${d}`) ?? 0
-                    return (
-                      <td
-                        key={d}
-                        className={`num day ${holidays.has(d) ? 'holiday' : ''} ${off ? 'absent' : ''}`}
-                        title={off ? `Congé : ${fmtNum(off)} j` : undefined}
-                      >
-                        {dayTotal(d) ? fmtNum(dayTotal(d)) : ''}
-                      </td>
-                    )
-                  })}
-                  <td className="num">
-                    <strong>{fmtNum(total)}</strong>
-                  </td>
-                  <td className={`num ${Math.abs(total - staffed) > 0.001 ? 'warn-text' : 'muted'}`}>{fmtNum(staffed)}</td>
-                  <td className="state-cell">
-                    {state === 'validated' ? (
-                      <>
-                        <span className="chip ok">✓ Validée</span>
-                        <button
-                          type="button"
-                          className="btn ghost small"
-                          onClick={() =>
-                            confirmAction(`Rouvrir la semaine ${weekNumber(week)} de ${name(m)} ? Elle ne comptera plus dans le consommé tant qu’elle n’est pas revalidée.`) &&
-                            act(reopenWeek(projectId, pid, week))
-                          }
-                        >
-                          Rouvrir
-                        </button>
-                      </>
-                    ) : future ? (
-                      <span className="muted">à venir</span>
-                    ) : (
-                      <>
-                        <span className={`chip ${state === 'entered' ? 'warn' : ''}`}>
-                          {state === 'entered' ? 'Saisie en cours' : 'Proposé par le staffing'}
+              <tbody key={pid} className={`person ${state}`}>
+                {lines.length === 0 && (
+                  <tr>
+                    {who}
+                    <td colSpan={days.length + 4} className="muted small-12">
+                      Aucun staffing cette semaine.
+                    </td>
+                    <td>{validation}</td>
+                  </tr>
+                )}
+                {lines.map((l, i) => (
+                  <tr key={l.prestationId}>
+                    {i === 0 ? who : <td />}
+                    <td className="presta" title={phaseName(l.prestationId)}>
+                      {prestaById.get(l.prestationId)?.label ?? '?'}
+                      {l.staffed === 0 && (
+                        <span className="hs-chip" title="Réalisé hors staffing">
+                          Hors staffing
                         </span>
-                        <button type="button" className="btn small" onClick={() => act(validateWeek(projectId, week, [pid]))}>
-                          Valider
-                        </button>
-                        {state === 'entered' && (
-                          <button
-                            type="button"
-                            className="btn ghost small"
-                            title="Abandonner la saisie et reprendre la proposition du staffing"
-                            onClick={() =>
-                              confirmAction(`Abandonner la saisie de ${name(m)} pour cette semaine et reprendre le staffing ?`) &&
-                              act(resetWeekToStaffing(projectId, pid, week))
-                            }
-                          >
-                            Reprendre le staffing
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </td>
-                </tr>
-                {lines.map((l) => (
-                  <tr key={l.prestationId} className={`presta-line ${state}`}>
-                    <td className="indent">
-                      {prestaById.get(l.prestationId)?.label ?? '?'}{' '}
-                      <span className="muted small">{phaseName(l.prestationId)}</span>
-                      {l.staffed === 0 && <span className="chip" title="Réalisé hors staffing (décision 6)">hors staffing</span>}
+                      )}
                     </td>
                     {days.map((d) => {
                       const v = l.days.get(d) ?? 0
-                      const blocked = holidays.has(d)
+                      const sd = staffedDay.get(`${pid}|${l.prestationId}|${d}`) ?? 0
+                      const off = timeOff.get(`${pid}|${d}`) ?? 0
+                      const differs = Math.abs(v - sd) > 0.001
+                      if (holidays.has(d)) return <td key={d} className="day holiday" title="Férié" />
+                      const look = state === 'validated' || future ? 'v' : state === 'suggested' ? 'sg' : differs ? 'ed' : 'plain'
                       return (
-                        <td key={d} className={`num day ${blocked ? 'holiday' : ''}`}>
-                          {editable && !blocked ? (
+                        <td
+                          key={d}
+                          className={`day ${off ? 'absent' : ''}`}
+                          title={[off ? `Congé : ${fmtNum(off)} j` : '', differs ? `Staffé : ${fmtNum(sd)} j` : ''].filter(Boolean).join(' · ') || undefined}
+                        >
+                          {editable ? (
                             <Field
                               value={v ? fmtNum(v) : ''}
                               placeholder="·"
-                              width={44}
-                              className={`num ${state === 'suggested' ? 'suggested' : ''}`}
+                              className={`rin ${look}`}
                               ariaLabel={`${name(m)} ${prestaById.get(l.prestationId)?.label} ${fmtShort(d)}`}
                               validate={validDay}
                               onCommit={(raw) =>
                                 act(setActualCell(projectId, pid, l.prestationId, d, raw.trim() ? parseNum(raw) : 0))
                               }
                             />
-                          ) : v ? (
-                            fmtNum(v)
                           ) : (
-                            ''
+                            <span className={`rin ${v ? 'v' : 'z'} ${v && differs ? 'dif' : ''}`}>{v ? fmtNum(v) : ''}</span>
                           )}
                         </td>
                       )
                     })}
-                    <td className="num">{fmtNum(l.total)}</td>
-                    <td className="num muted">{l.staffed ? fmtNum(l.staffed) : ''}</td>
-                    <td />
+                    <td className="num">
+                      <strong>{fmtNum(l.total)}</strong>
+                    </td>
+                    <td className="num muted">{fmtNum(l.staffed)}</td>
+                    <td className="num">{!future && <GapPill value={l.total - l.staffed} />}</td>
+                    <td>{i === 0 && validation}</td>
                   </tr>
                 ))}
                 {editable && free.length > 0 && (
-                  <tr className="presta-line add-line">
-                    <td className="indent" colSpan={days.length + 4}>
+                  <tr className="add-line">
+                    <td />
+                    <td colSpan={days.length + 5}>
                       <select
-                        className="field boxed"
+                        className="add-select"
                         value=""
                         aria-label={`Ajouter une prestation pour ${name(m)}`}
                         onChange={(e) => {
@@ -419,7 +491,7 @@ function WeekCard({
                           setExtras(new Map(extras).set(pid, [...(extras.get(pid) ?? []), e.target.value]))
                         }}
                       >
-                        <option value="">+ Prestation hors staffing…</option>
+                        <option value="">+ Réalisé hors staffing</option>
                         {settings.phases.map((ph) => (
                           <optgroup key={ph.id} label={ph.name}>
                             {free
@@ -435,28 +507,45 @@ function WeekCard({
                     </td>
                   </tr>
                 )}
-              </Fragment>
+              </tbody>
             )
           })}
-          <tr className="total-row">
-            <td>Équipe</td>
-            {days.map((d) => (
-              <td key={d} />
-            ))}
-            <td className="num">
-              <strong>{fmtNum(teamTotal.actual)}</strong>
-            </td>
-            <td className="num">{fmtNum(teamTotal.staffed)}</td>
-            <td />
-          </tr>
-        </tbody>
-      </table>
-      <p className="muted small legend-line">
-        Les valeurs en italique sont proposées par le staffing : elles ne deviennent du réalisé qu’à la validation. Une
-        modification passe la semaine de la personne en « saisie en cours ». Seules les semaines validées comptent dans le
-        consommé.
-      </p>
-    </Card>
+          <tbody>
+            <tr className="total-row">
+              <td colSpan={2}>Équipe</td>
+              {days.map((d) => (
+                <td key={d} />
+              ))}
+              <td className="num">
+                <strong>{fmtNum(team.actual)}</strong>
+              </td>
+              <td className="num">{fmtNum(team.staffed)}</td>
+              <td className="num">{!future && <GapPill value={team.actual - team.staffed} />}</td>
+              <td />
+            </tr>
+          </tbody>
+        </table>
+        <div className="legend realise-legend">
+          <span>
+            <i className="rin v sw-r">0,5</i> Validé
+          </span>
+          <span>
+            <i className="rin sg sw-r">0,5</i> Pré-rempli depuis le staffing
+          </span>
+          <span>
+            <i className="rin ed sw-r">0,5</i> Modifié
+          </span>
+          <span>
+            <i className="rin v dif sw-r">0,25</i> Écart avec le staffé
+          </span>
+          <span>
+            <span className="hs-chip">Hors staffing</span> Prestation choisie à la saisie
+          </span>
+          <span className="spacer" />
+          <span>Seules les semaines validées comptent dans le consommé · une semaine validée peut être rouverte</span>
+        </div>
+      </div>
+    </>
   )
 }
 

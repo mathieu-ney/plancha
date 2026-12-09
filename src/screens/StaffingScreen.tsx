@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState, type MouseEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   assignGeneric,
   getProjectSettings,
@@ -80,7 +81,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [assigning, setAssigning] = useState<Assigning | null>(null)
   const [period, setPeriod] = useState<PeriodForm | null>(null)
-
   const ref = staffing.reference
   const inRef = useMemo(() => new Set(staffing.prestationIds), [staffing.prestationIds])
   const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
@@ -439,8 +439,22 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       title="Plan de charge de la version de référence (lecture seule ; il se modifie dans Plan de charge)"
                       onClick={(e) => sel.selectRow(`r:${role.id}`, e)}
                     >
-                      <strong>{role.code}</strong> <span className="muted">{role.label}</span>
-                      <span className="strategy">plan V{ref?.number ?? '–'}</span>
+                      <span className="role-head">
+                      <span className="role-name" title={role.label}>
+                        <strong>{role.code}</strong> <span className="muted">{role.label}</span>
+                      </span>
+                      <PhaseStatus
+                        phases={rolePhases.map((ph) => ({
+                          phase: ph,
+                          plan: model.rolePhasePlan.get(`${role.id}|${ph.id}`) ?? 0,
+                          staffed: model.rolePhaseStaffed.get(`${role.id}|${ph.id}`) ?? 0,
+                        }))}
+                        onGo={(ph) => {
+                          setScale('day')
+                          setStart(mondayOf(ph.start_date))
+                        }}
+                      />
+                      </span>
                     </th>
                     {scale === 'day'
                       ? days.map((d) => {
@@ -479,37 +493,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                           )
                         })}
                   </tr>
-                  {rolePhases.length > 0 && (
-                    <tr className="pair-row">
-                      <td colSpan={colCount + 1}>
-                        <div className="pairs">
-                          {rolePhases.map((ph) => {
-                            const plan = model.rolePhasePlan.get(`${role.id}|${ph.id}`) ?? 0
-                            const st = model.rolePhaseStaffed.get(`${role.id}|${ph.id}`) ?? 0
-                            const off = Math.abs(plan - st) > 0.001
-                            return (
-                              <span key={ph.id} className="pair">
-                                <button
-                                  type="button"
-                                  className="link"
-                                  onClick={() => {
-                                    setScale('day')
-                                    setStart(mondayOf(ph.start_date))
-                                  }}
-                                >
-                                  {ph.name}
-                                </button>
-                                <span className={off ? 'off' : ''} title={`Staffé ${fmtNum(st)} j / plan ${fmtNum(plan)} j`}>
-                                  {fmtNum(st)} / {fmtNum(plan)} j staffés
-                                </span>
-                                {!off && <span className="chip ok">complet</span>}
-                              </span>
-                            )
-                          })}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
                   {people.map((m) => (
                     <tr key={m.person.id} className="res-row person-row">
                       <th
@@ -839,5 +822,91 @@ function PeriodFormCard({
         sont signalés.
       </p>
     </div>
+  )
+}
+
+type Phase = ProjectSettings['phases'][number]
+
+/**
+ * Bilan staffé / plan par phase d'un rôle, dans l'en-tête du rôle : « ✓ » si tout est
+ * staffé, sinon la phase en écart (ou « N phases à compléter », détail au survol et au clic).
+ */
+function PhaseStatus({
+  phases,
+  onGo,
+}: {
+  phases: { phase: Phase; plan: number; staffed: number }[]
+  onGo: (ph: Phase) => void
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  if (phases.length === 0) return null
+  const gaps = phases.filter((p) => Math.abs(p.staffed - p.plan) > 0.001)
+  const line = (p: (typeof phases)[number]) => `${p.phase.name} : ${fmtNum(p.staffed)} / ${fmtNum(p.plan)} j staffés`
+  const gapText = (p: (typeof phases)[number]) => `${p.staffed > p.plan ? '+' : '−'}${fmtNum(Math.abs(p.staffed - p.plan))} j`
+  const stop = (e: MouseEvent) => e.stopPropagation()
+  if (gaps.length === 0)
+    return (
+      <span className="phase-status ok" title={`Toutes les phases sont staffées comme au plan\n${phases.map(line).join('\n')}`}>
+        ✓
+      </span>
+    )
+  if (gaps.length === 1) {
+    const p = gaps[0]
+    return (
+      <button
+        type="button"
+        className="phase-status off"
+        title={`${line(p)} · cliquer pour afficher la phase`}
+        onClick={(e) => {
+          stop(e)
+          onGo(p.phase)
+        }}
+      >
+        {p.phase.name} {gapText(p)}
+      </button>
+    )
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="phase-status off"
+        title={gaps.map(line).join('\n')}
+        aria-expanded={!!menu}
+        onClick={(e) => {
+          stop(e)
+          const r = e.currentTarget.getBoundingClientRect()
+          setMenu(menu ? null : { x: r.left, y: r.bottom + 4 })
+        }}
+      >
+        {gaps.length} phases à compléter ▾
+      </button>
+      {menu &&
+        createPortal(
+        <>
+          <span className="phase-menu-backdrop" onClick={(e) => (stop(e), setMenu(null))} />
+          <span className="phase-menu" style={{ left: menu.x, top: menu.y }} role="menu" onClick={stop}>
+            {gaps.map((p) => (
+              <button
+                key={p.phase.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null)
+                  onGo(p.phase)
+                }}
+              >
+                <span>{p.phase.name}</span>
+                <span className="muted">
+                  {fmtNum(p.staffed)} / {fmtNum(p.plan)} j
+                </span>
+                <span className={`gap-pill ${p.staffed > p.plan ? 'up' : 'dn'}`}>{gapText(p)}</span>
+              </button>
+            ))}
+          </span>
+        </>,
+        document.body,
+      )}
+    </>
   )
 }

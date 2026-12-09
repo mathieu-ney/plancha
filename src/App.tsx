@@ -94,11 +94,13 @@ function Workspace() {
             Plan<span className="cha">Cha</span>
           </span>
         </a>
-        {projectId && (
+        {projectId ? (
           <>
-            <span className="sep" />
+            <span className="crumb-sep" aria-hidden="true">
+              /
+            </span>
             <select
-              className="field project-picker"
+              className="project-picker"
               aria-label="Projet"
               value={projectId}
               onChange={(e) => navigate(`/p/${e.target.value}/${section}`)}
@@ -109,28 +111,48 @@ function Workspace() {
                 </option>
               ))}
             </select>
-            <nav className="nav">
+            <nav className="nav" aria-label="Étapes du projet">
               {PROJECT_NAV.map((n) => (
-                <a key={n.slug} href={`#/p/${projectId}/${n.slug}`} className={section === n.slug ? 'active' : ''}>
-                  <span className="step">{n.step}</span>
+                <a
+                  key={n.slug}
+                  href={`#/p/${projectId}/${n.slug}`}
+                  className={section === n.slug ? 'active' : ''}
+                  title={`Étape ${n.step}`}
+                  aria-current={section === n.slug ? 'page' : undefined}
+                >
                   {n.label}
                 </a>
               ))}
-              <a href={`#/p/${projectId}/parametres`} className={section === 'parametres' ? 'active' : ''}>
-                ⚙ Paramètres
+            </nav>
+            <span className="spacer" />
+            <nav className="nav">
+              <a
+                href={`#/p/${projectId}/parametres`}
+                className={section === 'parametres' ? 'active' : ''}
+                title="Paramètres du projet : phases, sprints, rôles et stratégies, CJM, membres"
+              >
+                <span aria-hidden="true">⚙</span> Paramètres
               </a>
             </nav>
+            <span className="topbar-sep" />
+            <nav className="nav secondary">
+              <a href="#/">Projets</a>
+              <a href="#/referentiel">Référentiel</a>
+            </nav>
+          </>
+        ) : (
+          <>
+            <nav className="nav">
+              <a href="#/" className={section !== 'referentiel' ? 'active' : ''}>
+                Projets
+              </a>
+              <a href="#/referentiel" className={section === 'referentiel' ? 'active' : ''}>
+                Référentiel
+              </a>
+            </nav>
+            <span className="spacer" />
           </>
         )}
-        <span className="spacer" />
-        <nav className="nav">
-          <a href="#/" className={!projectId && section !== 'referentiel' ? 'active' : ''}>
-            Projets
-          </a>
-          <a href="#/referentiel" className={section === 'referentiel' ? 'active' : ''}>
-            Référentiel
-          </a>
-        </nav>
         {import.meta.env.DEV && (
           <button type="button" className="btn ghost small" onClick={reset} disabled={busy}>
             {busy ? 'Réinitialisation…' : '↺ Données de démo'}
