@@ -33,11 +33,13 @@ type Props = {
   prestations: PrestationInfo[]
   content: VersionContent
   cal: PlanCalendarData
+  /** Version comparée (référence pour un brouillon, précédente pour une version enregistrée). */
+  compare?: { number: number; cal: PlanCalendarData }
   holidays: Set<IsoDate>
 }
 
 /** Plan de charge — vue Calendrier : ressources génériques par rôle, jour par jour (SPEC §4.2, §5). */
-export function PlanCalendar({ settings, version, prestations, content, cal, holidays }: Props) {
+export function PlanCalendar({ settings, version, prestations, content, cal, compare, holidays }: Props) {
   const editable = version.status === 'draft'
   const { project, phases } = settings
   const { setStart, days, today, start } = useCalendarWindow(project)
@@ -88,6 +90,31 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
     const period = workingDays(project.start_date, project.end_date, holidays)
     return new Map(cal.resources.map((r) => [r.id, spreadAbsence(r.absence_days, period)]))
   }, [cal.resources, project, holidays])
+
+  // Ligne de rôle : charge par semaine (rôle|lundi), pour la version affichée et la version comparée.
+  const weeks = useMemo(() => {
+    const out: { monday: IsoDate; days: IsoDate[] }[] = []
+    for (const d of days) {
+      const m = mondayOf(d)
+      const last = out[out.length - 1]
+      if (last && last.monday === m) last.days.push(d)
+      else out.push({ monday: m, days: [d] })
+    }
+    return out
+  }, [days])
+  const weekTotals = (data: PlanCalendarData) => {
+    const roleOf = new Map(data.resources.map((r) => [r.id, r.role_id]))
+    const inWindow = new Set(days)
+    const m = new Map<string, number>()
+    for (const l of data.loads) {
+      if ((filter && l.prestation_id !== filter) || !inWindow.has(l.date)) continue
+      const k = `${roleOf.get(l.generic_resource_id)}|${mondayOf(l.date)}`
+      m.set(k, (m.get(k) ?? 0) + l.days)
+    }
+    return m
+  }
+  const roleWeek = weekTotals(cal)
+  const compareWeek = compare ? weekTotals(compare.cal) : undefined
 
   const status = (phaseId: string, roleId: string) =>
     cal.allocations.find((a) => a.phase_id === phaseId && a.role_id === roleId)
@@ -261,12 +288,32 @@ export function PlanCalendar({ settings, version, prestations, content, cal, hol
                         />
                       </span>
                     </th>
-                    {days.map((d) => {
-                      let t = 0
-                      for (const r of resources) for (const v of cells.get(`${r.id}|${d}`)?.values() ?? []) t += v
+                    {weeks.map((w) => {
+                      const t = roleWeek.get(`${role.id}|${w.monday}`) ?? 0
+                      const before = compareWeek?.get(`${role.id}|${w.monday}`) ?? 0
+                      const delta = compareWeek ? t - before : 0
+                      const row = `r:${role.id}`
+                      const first = w.days[0]
+                      const last = w.days[w.days.length - 1]
+                      const off = w.days.every((d) => holidays.has(d))
+                      const selected = w.days.some((d) => sel.isSelected(row, d))
+                      const partial = w.days.length < 5 ? ` · ${w.days.length} j affiché${w.days.length > 1 ? 's' : ''}` : ''
                       return (
-                        <td key={d} className={`role-total ${dayClass(d)}${cellSel(`r:${role.id}`, d)}`} {...cellEvents(`r:${role.id}`, d)}>
-                          {t ? fmtNum(t) : ''}
+                        <td
+                          key={w.monday}
+                          colSpan={w.days.length}
+                          className={`role-week${off ? ' holiday' : ''}${selected ? ' sel' : ''}`}
+                          title={`Semaine du ${fmtShort(w.monday)}${partial} : ${fmtNum(t)} j${compare ? ` (V${compare.number} : ${fmtNum(before)} j)` : ''}`}
+                          onMouseDown={(e) => sel.selectRange(row, first, last, e)}
+                          onMouseEnter={() => sel.cellEnter({ row, col: last })}
+                        >
+                          {t ? <span className="pv">{fmtNum(t)} j</span> : ''}
+                          {Math.abs(delta) > 0.001 && (
+                            <span className={`dv ${delta > 0 ? 'up' : 'dn'}`}>
+                              {delta > 0 ? '+' : '−'}
+                              {fmtNum(Math.abs(delta))} vs V{compare?.number}
+                            </span>
+                          )}
                         </td>
                       )
                     })}

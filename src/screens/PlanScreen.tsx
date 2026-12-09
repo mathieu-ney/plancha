@@ -71,6 +71,10 @@ export function PlanScreen({ projectId }: { projectId: string }) {
     () => (selected ? getPlanCalendar(projectId, selected.id) : Promise.resolve(undefined)),
     [projectId, selected?.id],
   )
+  const { data: compareCal } = useQuery(
+    () => (compare && view === 'calendar' ? getPlanCalendar(projectId, compare.id) : Promise.resolve(undefined)),
+    [projectId, compare?.id, view],
+  )
   const { data: compareContent } = useQuery(
     () => (compare ? getVersionContent(compare.id) : Promise.resolve(undefined)),
     [compare?.id],
@@ -129,6 +133,7 @@ export function PlanScreen({ projectId }: { projectId: string }) {
           prestations={prestations}
           content={content}
           cal={cal}
+          compare={compare && compareCal ? { number: compare.number, cal: compareCal } : undefined}
           holidays={holidays}
         />
       )}

@@ -111,6 +111,21 @@ export function useGridSelection(rows: string[], cols: string[]) {
     setActive({ row, col: cols[0] })
   }
 
+  /** Sélectionne d'un coup une plage d'une ligne (case regroupant plusieurs colonnes, ex. une semaine). */
+  const selectRange = (row: string, from: string, to: string, e: MouseEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    focus()
+    const a = e.shiftKey && anchor ? anchor : { row, col: from }
+    const r = rect(a, { row, col: to })
+    const n = e.ctrlKey || e.metaKey ? new Set(selected) : new Set<string>()
+    r.forEach((k) => n.add(k))
+    setSelected(n)
+    if (!e.shiftKey) setAnchor(a)
+    setActive({ row, col: to })
+    dragging.current = true
+  }
+
   const selectCol = (col: string, e: MouseEvent) => {
     focus()
     const n = e.ctrlKey || e.metaKey ? new Set(selected) : new Set<string>()
@@ -169,6 +184,7 @@ export function useGridSelection(rows: string[], cols: string[]) {
     cellEnter,
     selectRow,
     selectCol,
+    selectRange,
     navKey,
     clear,
     cells,
