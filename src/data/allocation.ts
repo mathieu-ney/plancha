@@ -365,7 +365,15 @@ export function setGenericAbsence(resourceId: string, days: number): Promise<voi
 
 // ───────────── Collage (SPEC §4.6) ─────────────
 
-export type PlannedSnapshot = { keys: { resourceId: string; date: IsoDate }[]; rows: { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }[] }
+export type PlannedSnapshot = {
+  keys: { resourceId: string; date: IsoDate }[]
+  rows: { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }[]
+  /**
+   * Couples phase × rôle dont le collage a changé l'état (avant → après) : l'annulation
+   * remet l'état d'avant (« retouché à la main » disparaît) si personne ne l'a changé depuis.
+   */
+  statuses: { phase_id: string; role_id: string; before: string | null; strategy: string | null; after: string }[]
+}
 
 export type PasteResult = {
   message: string
@@ -401,6 +409,14 @@ export async function pastePlannedCells(
        where pl.version_id = $1`,
       [versionId, keys.map((k) => k.resourceId), keys.map((k) => k.date)],
     )
+    const readStatuses = async () =>
+      (
+        await tx.query<{ phase_id: string; role_id: string; status: string; strategy: string | null }>(
+          `select phase_id, role_id, status, strategy from plan_allocation where version_id = $1`,
+          [versionId],
+        )
+      ).rows
+    const statusesBefore = await readStatuses()
     const { rows: names } = await tx.query<{ id: string; label: string }>(
       `select id, label from generic_resource where id = any($1::uuid[])`,
       [[...new Set(keys.map((k) => k.resourceId))]],
@@ -423,12 +439,19 @@ export async function pastePlannedCells(
       gaps.set(c.resourceId, (gaps.get(c.resourceId) ?? 0) + c.days - before)
     }
     const total = [...gaps.values()].reduce((a, b) => a + b, 0)
+    const prev = new Map(statusesBefore.map((x) => [`${x.phase_id}|${x.role_id}`, x]))
+    const statuses: PlannedSnapshot['statuses'] = []
+    for (const x of changed ? await readStatuses() : []) {
+      const b = prev.get(`${x.phase_id}|${x.role_id}`)
+      if (b?.status !== x.status)
+        statuses.push({ phase_id: x.phase_id, role_id: x.role_id, before: b?.status ?? null, strategy: b?.strategy ?? null, after: x.status })
+    }
     return {
       message: `${changed} cellule${changed > 1 ? 's' : ''} modifiée${changed > 1 ? 's' : ''} (${total >= 0 ? '+' : '−'}${fmtQ(Math.round(Math.abs(total) * 4))} j).`,
       changed,
       missing,
       gaps,
-      snapshot: { keys, rows },
+      snapshot: { keys, rows, statuses },
     }
   }
   if (!dryRun) return writeTx(run)
@@ -460,6 +483,23 @@ export function restorePlannedCells(versionId: string, snap: PlannedSnapshot): P
          select $1, unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::date[]), unnest($5::numeric[])`,
         [versionId, snap.rows.map((r) => r.prestation_id), snap.rows.map((r) => r.generic_resource_id), snap.rows.map((r) => r.date), snap.rows.map((r) => r.days)],
       )
+    }
+    // États de répartition d'avant le collage, sauf si le couple a changé d'état depuis.
+    for (const x of snap.statuses) {
+      if (x.before === null) {
+        await tx.query(`delete from plan_allocation where version_id = $1 and phase_id = $2 and role_id = $3 and status = $4`, [
+          versionId,
+          x.phase_id,
+          x.role_id,
+          x.after,
+        ])
+      } else {
+        await tx.query(
+          `update plan_allocation set status = $5, strategy = $6, updated_at = now()
+           where version_id = $1 and phase_id = $2 and role_id = $3 and status = $4`,
+          [versionId, x.phase_id, x.role_id, x.after, x.before, x.strategy],
+        )
+      }
     }
   })
 }
