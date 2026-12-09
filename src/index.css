@@ -634,3 +634,7 @@ table.cal td.role-week .pv { font-weight: 600; }
 table.cal td.role-week .dv { margin-left: 6px; padding: 0 6px; border-radius: 9px; font-size: 10px; font-weight: 600; }
 table.cal td.role-week .dv.up { background: var(--warn-soft); color: var(--warn-ink); }
 table.cal td.role-week .dv.dn { background: #e8eefc; color: #1e40af; }
+table.cal td.role-week .peq { margin-left: 6px; color: var(--ok); font-weight: 700; }
+table.cal td.role-week.bad { background: var(--warn-soft); }
+table.cal td.role-week.bad .dv.dn { background: #ffe0cc; color: var(--warn-ink); }
+table.cal td.role-week.bad .dv.up { background: var(--accent-soft); color: var(--accent-ink); }

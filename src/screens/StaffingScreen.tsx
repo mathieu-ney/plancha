@@ -457,17 +457,37 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       </span>
                     </th>
                     {scale === 'day'
-                      ? days.map((d) => {
-                          const plan = model.rolePlan.get(`${role.id}|${d}`) ?? 0
-                          const st = model.roleStaffed.get(`${role.id}|${d}`) ?? 0
+                      ? weeksOf(days).map((w) => {
+                          const row = `r:${role.id}`
+                          const plan = w.days.reduce((t, d) => t + (model.rolePlan.get(`${role.id}|${d}`) ?? 0), 0)
+                          const st = w.days.reduce((t, d) => t + (model.roleStaffed.get(`${role.id}|${d}`) ?? 0), 0)
+                          const gap = st - plan
+                          const first = w.days[0]
+                          const last = w.days[w.days.length - 1]
+                          const off = w.days.every((d) => holidays.has(d))
+                          const selected = w.days.some((d) => sel.isSelected(row, d))
                           return (
                             <td
-                              key={d}
-                              className={`role-total ${dayClass(d)}${cellSel(`r:${role.id}`, d)}`}
-                              title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
-                              {...cellEvents(`r:${role.id}`, d)}
+                              key={w.monday}
+                              colSpan={w.days.length}
+                              className={`role-week${off ? ' holiday' : ''}${Math.abs(gap) > 0.001 ? ' bad' : ''}${selected ? ' sel' : ''}`}
+                              title={`Semaine du ${fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
+                              onMouseDown={(e) => sel.selectRange(row, first, last, e)}
+                              onMouseEnter={() => sel.cellEnter({ row, col: last })}
                             >
-                              {plan ? fmtNum(plan) : ''}
+                              {plan || st ? <span className="pv">{fmtNum(plan)} j</span> : ''}
+                              {Math.abs(gap) > 0.001 ? (
+                                <span className={`dv ${gap > 0 ? 'up' : 'dn'}`}>
+                                  {gap > 0 ? '+' : '−'}
+                                  {fmtNum(Math.abs(gap))} j
+                                </span>
+                              ) : (
+                                plan > 0 && (
+                                  <span className="peq" title="Prévu = jours staffés">
+                                    =
+                                  </span>
+                                )
+                              )}
                             </td>
                           )
                         })
@@ -880,4 +900,16 @@ function PhaseStatus({
       }
     />
   )
+}
+
+/** Jours de la fenêtre regroupés par semaine (lundi). */
+function weeksOf(days: IsoDate[]) {
+  const out: { monday: IsoDate; days: IsoDate[] }[] = []
+  for (const d of days) {
+    const m = mondayOf(d)
+    const last = out[out.length - 1]
+    if (last && last.monday === m) last.days.push(d)
+    else out.push({ monday: m, days: [d] })
+  }
+  return out
 }
