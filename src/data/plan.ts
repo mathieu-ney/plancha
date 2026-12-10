@@ -208,13 +208,45 @@ export function updatePrestation(
 ): Promise<void> {
   return writeTx(async (tx) => {
     await assertEditable(tx, versionId)
-    if (patch.phase_id) await markStale(tx, versionId, id)
-    await tx.query(`update prestation set label = coalesce($2, label), phase_id = coalesce($3, phase_id) where id = $1`, [
-      id,
-      patch.label?.trim() ?? null,
-      patch.phase_id ?? null,
-    ])
-    if (patch.phase_id) await markStale(tx, versionId, id)
+    await updatePrestationTx(tx, versionId, id, patch)
+  })
+}
+
+async function updatePrestationTx(tx: Transaction, versionId: string, id: string, patch: { label?: string; phase_id?: string }) {
+  if (patch.phase_id) await markStale(tx, versionId, id)
+  await tx.query(`update prestation set label = coalesce($2, label), phase_id = coalesce($3, phase_id) where id = $1`, [
+    id,
+    patch.label?.trim() ?? null,
+    patch.phase_id ?? null,
+  ])
+  if (patch.phase_id) await markStale(tx, versionId, id)
+}
+
+/** Modifications d'une prestation saisies dans sa fenêtre d'édition : seules les valeurs changées y figurent. */
+export type PrestationEdits = {
+  label?: string
+  phase_id?: string
+  budget?: number
+  /** Jours par rôle (0 supprime la ligne). */
+  loads?: Record<string, number>
+  costs?: {
+    added: { label: string; amount: number }[]
+    updated: { id: string; label?: string; amount?: number }[]
+    removed: string[]
+  }
+}
+
+/** Enregistre en une seule transaction toutes les modifications d'une prestation. */
+export function savePrestation(versionId: string, id: string, edits: PrestationEdits): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertEditable(tx, versionId)
+    if (edits.label !== undefined || edits.phase_id !== undefined)
+      await updatePrestationTx(tx, versionId, id, { label: edits.label, phase_id: edits.phase_id })
+    if (edits.budget !== undefined) await setPrestationBudgetTx(tx, versionId, id, edits.budget)
+    for (const [roleId, days] of Object.entries(edits.loads ?? {})) await setLoadLineTx(tx, versionId, id, roleId, days)
+    for (const c of edits.costs?.added ?? []) await addExtraCostTx(tx, versionId, id, c.label, c.amount)
+    for (const c of edits.costs?.updated ?? []) await updateExtraCostTx(tx, versionId, c.id, c)
+    for (const costId of edits.costs?.removed ?? []) await removeExtraCostTx(tx, versionId, costId)
   })
 }
 
@@ -239,12 +271,16 @@ export function movePrestation(versionId: string, id: string, direction: -1 | 1)
 export function setPrestationBudget(versionId: string, prestationId: string, amount: number): Promise<void> {
   return writeTx(async (tx) => {
     await assertEditable(tx, versionId)
-    await tx.query(
-      `insert into prestation_budget (version_id, prestation_id, amount) values ($1, $2, $3)
-       on conflict (version_id, prestation_id) do update set amount = excluded.amount`,
-      [versionId, prestationId, amount],
-    )
+    await setPrestationBudgetTx(tx, versionId, prestationId, amount)
   })
+}
+
+async function setPrestationBudgetTx(tx: Transaction, versionId: string, prestationId: string, amount: number) {
+  await tx.query(
+    `insert into prestation_budget (version_id, prestation_id, amount) values ($1, $2, $3)
+     on conflict (version_id, prestation_id) do update set amount = excluded.amount`,
+    [versionId, prestationId, amount],
+  )
 }
 
 /** Retire la prestation de la version (budget, lignes, coûts) ; la supprime si elle n'est plus utilisée nulle part. */
@@ -276,21 +312,25 @@ export function removePrestationFromVersion(versionId: string, prestationId: str
 export function setLoadLine(versionId: string, prestationId: string, roleId: string, days: number): Promise<void> {
   return writeTx(async (tx) => {
     await assertEditable(tx, versionId)
-    if (days <= 0) {
-      await tx.query(`delete from load_line where version_id = $1 and prestation_id = $2 and role_id = $3`, [
-        versionId,
-        prestationId,
-        roleId,
-      ])
-    } else {
-      await tx.query(
-        `insert into load_line (version_id, prestation_id, role_id, days) values ($1, $2, $3, $4)
-         on conflict (version_id, prestation_id, role_id) do update set days = excluded.days`,
-        [versionId, prestationId, roleId, days],
-      )
-    }
-    await markStale(tx, versionId, prestationId, roleId)
+    await setLoadLineTx(tx, versionId, prestationId, roleId, days)
   })
+}
+
+async function setLoadLineTx(tx: Transaction, versionId: string, prestationId: string, roleId: string, days: number) {
+  if (days <= 0) {
+    await tx.query(`delete from load_line where version_id = $1 and prestation_id = $2 and role_id = $3`, [
+      versionId,
+      prestationId,
+      roleId,
+    ])
+  } else {
+    await tx.query(
+      `insert into load_line (version_id, prestation_id, role_id, days) values ($1, $2, $3, $4)
+       on conflict (version_id, prestation_id, role_id) do update set days = excluded.days`,
+      [versionId, prestationId, roleId, days],
+    )
+  }
+  await markStale(tx, versionId, prestationId, roleId)
 }
 
 /**
@@ -310,50 +350,59 @@ export function setLoadLineStrategy(versionId: string, prestationId: string, rol
 
 // ───────────── Coûts hors équipe budgétés ─────────────
 
-export function addExtraCost(versionId: string, prestationId: string, label: string, category: string): Promise<void> {
+export function addExtraCost(versionId: string, prestationId: string, label: string, amount = 0): Promise<void> {
   return writeTx(async (tx) => {
     await assertEditable(tx, versionId)
-    const { rows } = await tx.query<{ id: string }>(
-      `insert into extra_cost (prestation_id, label, category) values ($1, $2, $3) returning id`,
-      [prestationId, label.trim(), category.trim()],
-    )
-    await tx.query(`insert into extra_cost_budget (version_id, extra_cost_id, amount) values ($1, $2, 0)`, [
-      versionId,
-      rows[0].id,
-    ])
+    await addExtraCostTx(tx, versionId, prestationId, label, amount)
   })
+}
+
+async function addExtraCostTx(tx: Transaction, versionId: string, prestationId: string, label: string, amount: number) {
+  const { rows } = await tx.query<{ id: string }>(
+    `insert into extra_cost (prestation_id, label) values ($1, $2) returning id`,
+    [prestationId, label.trim()],
+  )
+  await tx.query(`insert into extra_cost_budget (version_id, extra_cost_id, amount) values ($1, $2, $3)`, [
+    versionId,
+    rows[0].id,
+    amount,
+  ])
 }
 
 export function updateExtraCost(
   versionId: string,
   id: string,
-  patch: { label?: string; category?: string; amount?: number },
+  patch: { label?: string; amount?: number },
 ): Promise<void> {
   return writeTx(async (tx) => {
     await assertEditable(tx, versionId)
-    await tx.query(`update extra_cost set label = coalesce($2, label), category = coalesce($3, category) where id = $1`, [
-      id,
-      patch.label?.trim() ?? null,
-      patch.category?.trim() ?? null,
-    ])
-    if (patch.amount !== undefined) {
-      await tx.query(
-        `insert into extra_cost_budget (version_id, extra_cost_id, amount) values ($1, $2, $3)
-         on conflict (version_id, extra_cost_id) do update set amount = excluded.amount`,
-        [versionId, id, patch.amount],
-      )
-    }
+    await updateExtraCostTx(tx, versionId, id, patch)
   })
+}
+
+async function updateExtraCostTx(tx: Transaction, versionId: string, id: string, patch: { label?: string; amount?: number }) {
+  if (patch.label !== undefined) await tx.query(`update extra_cost set label = $2 where id = $1`, [id, patch.label.trim()])
+  if (patch.amount !== undefined) {
+    await tx.query(
+      `insert into extra_cost_budget (version_id, extra_cost_id, amount) values ($1, $2, $3)
+       on conflict (version_id, extra_cost_id) do update set amount = excluded.amount`,
+      [versionId, id, patch.amount],
+    )
+  }
 }
 
 export function removeExtraCostFromVersion(versionId: string, id: string): Promise<void> {
   return writeTx(async (tx) => {
     await assertEditable(tx, versionId)
-    await tx.query(`delete from extra_cost_budget where version_id = $1 and extra_cost_id = $2`, [versionId, id])
-    const { rows } = await tx.query<{ project_id: string }>(
-      `select p.project_id from extra_cost e join prestation p on p.id = e.prestation_id where e.id = $1`,
-      [id],
-    )
-    if (rows[0]) await purgeOrphans(tx, rows[0].project_id)
+    await removeExtraCostTx(tx, versionId, id)
   })
+}
+
+async function removeExtraCostTx(tx: Transaction, versionId: string, id: string) {
+  await tx.query(`delete from extra_cost_budget where version_id = $1 and extra_cost_id = $2`, [versionId, id])
+  const { rows } = await tx.query<{ project_id: string }>(
+    `select p.project_id from extra_cost e join prestation p on p.id = e.prestation_id where e.id = $1`,
+    [id],
+  )
+  if (rows[0]) await purgeOrphans(tx, rows[0].project_id)
 }

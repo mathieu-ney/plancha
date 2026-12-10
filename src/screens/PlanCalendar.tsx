@@ -9,6 +9,7 @@ import {
   setLoadLineStrategy,
   spreadPending,
   spreadPhaseRole,
+  spreadPrestation,
   STRATEGIES,
   type GenericResource,
   type PlannedSnapshot,
@@ -38,6 +39,7 @@ import { SelectionBar } from '../ui/grid'
 import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
 import { Field, Hint } from '../ui/components'
+import { Modal } from '../ui/modal'
 
 type Props = {
   settings: ProjectSettings
@@ -55,8 +57,10 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const editable = isEditable(version.edit_state)
   const { project, phases } = settings
   const { setStart, days, today, start, setWeeks } = useCalendarWindow(project)
-  const [filter, setFilter] = useState<string>('')
+  const [roleFilter, setFilter] = useState<string>('')
   const [grouping, setGrouping] = useGrouping()
+  // Le filtre par prestation n'existe qu'en regroupement par rôle (par prestation, chaque groupe en tient lieu).
+  const filter = grouping === 'role' ? roleFilter : ''
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
@@ -113,6 +117,20 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
     return { planned, lines }
   }, [cal.loads, content, prestaById, resById])
+
+  // Planifié par ligne de charge (prestation|rôle), toutes dates.
+  const plannedByLine = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const l of cal.loads) {
+      const r = resById.get(l.generic_resource_id)
+      if (!r) continue
+      const k = `${l.prestation_id}|${r.role_id}`
+      m.set(k, (m.get(k) ?? 0) + l.days)
+    }
+    return m
+  }, [cal.loads, resById])
+  // Prestation dont la fenêtre « Répartir » est ouverte.
+  const [spreading, setSpreading] = useState<string | null>(null)
 
   // Absences des ressources génériques (réparties sur la période du projet).
   const absences = useMemo(() => {
@@ -468,13 +486,34 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     )
   }
 
+  const spreadPresta = spreading ? prestaById.get(spreading) : undefined
+
   return (
     <div className="stack">
+      {spreadPresta && (
+        <SpreadPrestationModal
+          label={spreadPresta.label}
+          lines={settings.roles
+            .filter(({ role }) => (content.lines.get(`${spreadPresta.id}|${role.id}`) ?? 0) > 0)
+            .map(({ role, strategy }) => ({
+              roleId: role.id,
+              code: role.code,
+              days: content.lines.get(`${spreadPresta.id}|${role.id}`) ?? 0,
+              planned: plannedByLine.get(`${spreadPresta.id}|${role.id}`) ?? 0,
+              chosen: content.strategies?.get(`${spreadPresta.id}|${role.id}`) ?? null,
+              roleStrategy: strategy,
+            }))}
+          onCancel={() => setSpreading(null)}
+          onSubmit={async (roles) => {
+            if (await act(spreadPrestation(version.id, spreadPresta.id, roles), `${spreadPresta.label} répartie.`)) setSpreading(null)
+          }}
+        />
+      )}
       <div className="cal-toolbar">
         <CalendarNav start={start} setStart={setStart} days={days} phases={phases} />
         <div className="form-row" style={{ gap: 6 }}>
           <GroupingToggle value={grouping} onChange={setGrouping} />
-          <label className="inline">
+          {grouping === 'role' && <label className="inline">
             Prestation
             <select className="field boxed" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
               <option value="">Toutes</option>
@@ -490,7 +529,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                 </optgroup>
               ))}
             </select>
-          </label>
+          </label>}
           {editable && (
             <button type="button" className="btn primary small" disabled={pendingCount === 0} onClick={spreadAll}>
               Répartir ce qui est à faire{pendingCount ? ` (${pendingCount})` : ''}
@@ -656,6 +695,32 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                             <strong>{g.presta.label}</strong>
                           </span>
                           <small className="role-count">{fmtNum(g.days)} j</small>
+                          {(() => {
+                            const gaps = g.roleIds.filter(
+                              (roleId) =>
+                                Math.abs((plannedByLine.get(`${g.presta.id}|${roleId}`) ?? 0) - (content.lines.get(`${g.presta.id}|${roleId}`) ?? 0)) > 0.001,
+                            )
+                            return gaps.length > 0 ? (
+                              <span
+                                className="chip warn"
+                                title={`Charge planifiée différente de la ligne de charge : ${gaps.map((id) => roleById.get(id)?.code ?? '?').join(', ')}`}
+                              >
+                                ↻
+                              </span>
+                            ) : null
+                          })()}
+                          {editable && g.roleIds.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn ghost small presta-spread"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setSpreading(g.presta.id)
+                              }}
+                            >
+                              Répartir
+                            </button>
+                          )}
                         </span>
                       </th>
                       {weekCells(g.presta.id)}
@@ -927,5 +992,124 @@ function AddResourceRow({
       </th>
       <td colSpan={cols} />
     </tr>
+  )
+}
+
+type SpreadLine = {
+  roleId: string
+  code: string
+  days: number
+  planned: number
+  /** Mode choisi pour la ligne (null : celui du rôle). */
+  chosen: Strategy | null
+  roleStrategy: Strategy
+}
+
+/**
+ * Fenêtre « Répartir » d'une prestation : rôles à répartir et mode de chacun.
+ * Les autres prestations de la phase ne sont pas modifiées.
+ */
+function SpreadPrestationModal({
+  label,
+  lines,
+  onCancel,
+  onSubmit,
+}: {
+  label: string
+  lines: SpreadLine[]
+  onCancel: () => void
+  onSubmit: (roles: { roleId: string; strategy: Strategy | null }[]) => void
+}) {
+  const [checked, setChecked] = useState<Set<string>>(() => new Set(lines.map((l) => l.roleId)))
+  const [modes, setModes] = useState<Record<string, Strategy | null>>(() => Object.fromEntries(lines.map((l) => [l.roleId, l.chosen])))
+  const toggle = (id: string) =>
+    setChecked((c) => {
+      const n = new Set(c)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  const replaced = lines.some((l) => checked.has(l.roleId) && l.planned > 0)
+  return (
+    <Modal
+      title={`Répartir « ${label} »`}
+      onClose={onCancel}
+      width={560}
+      footer={
+        <>
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Annuler
+          </button>
+          <button type="submit" form="spread-presta-form" className="btn primary" disabled={checked.size === 0}>
+            Répartir
+          </button>
+        </>
+      }
+    >
+      <form
+        id="spread-presta-form"
+        className="modal-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (checked.size) onSubmit(lines.filter((l) => checked.has(l.roleId)).map((l) => ({ roleId: l.roleId, strategy: modes[l.roleId] ?? null })))
+        }}
+      >
+        <table className="t spread-lines">
+          <thead>
+            <tr>
+              <th />
+              <th>Rôle</th>
+              <th className="num">Charge</th>
+              <th>Mode de répartition</th>
+              <th className="num">Planifié</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => {
+              const gap = Math.abs(l.planned - l.days) > 0.001
+              return (
+                <tr key={l.roleId}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={checked.has(l.roleId)}
+                      aria-label={`Répartir ${l.code}`}
+                      onChange={() => toggle(l.roleId)}
+                    />
+                  </td>
+                  <td>
+                    <strong>{l.code}</strong>
+                  </td>
+                  <td className="num">{fmtNum(l.days)} j</td>
+                  <td>
+                    <select
+                      className="field boxed"
+                      value={modes[l.roleId] ?? ''}
+                      disabled={!checked.has(l.roleId)}
+                      aria-label={`Mode de répartition ${l.code}`}
+                      onChange={(e) => setModes({ ...modes, [l.roleId]: (e.target.value || null) as Strategy | null })}
+                    >
+                      <option value="">Mode du rôle ({STRATEGIES.find((s) => s.value === l.roleStrategy)?.label})</option>
+                      {STRATEGIES.map((s) => (
+                        <option key={s.value} value={s.value} title={s.hint}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className={`num${gap ? ' warn-ink' : ''}`} title={gap ? 'Différent de la ligne de charge' : undefined}>
+                    {fmtNum(l.planned)} j
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        <p className="muted small">
+          Les autres prestations de la phase ne sont pas modifiées : leur charge planifiée reste en place et occupe les ressources.
+          {replaced && ' La charge planifiée de cette prestation pour les rôles cochés (retouches comprises) sera remplacée.'}
+        </p>
+      </form>
+    </Modal>
   )
 }

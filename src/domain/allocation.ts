@@ -317,6 +317,51 @@ export function allocateLines(input: LinesAllocInput): LinesAllocResult {
   return { ok: true, resourceCount: top, cells }
 }
 
+export type LocalAllocInput = {
+  workingDays: IsoDate[]
+  prestationId: string
+  days: number
+  strategy: Strategy
+  /** Rang → date → jours déjà occupés (absences, charge des autres prestations). */
+  busy: Map<number, Map<IsoDate, number>>
+  /** Rangs déjà utilisés par la prestation : essayés en premier, dans cet ordre. */
+  preferred: number[]
+  /** Plus haut rang de ressource générique existant pour le rôle. */
+  existingTop: number
+  maxResources?: number
+}
+
+/**
+ * Répartition locale d'une ligne de charge (une prestation × un rôle), les
+ * autres prestations restant en place : leur charge compte comme occupée.
+ * Ressources candidates : celles de la prestation, puis les autres ressources
+ * existantes qui ont encore de la place, puis de nouvelles de rang supérieur.
+ */
+export function allocateLocal(input: LocalAllocInput): AllocResult {
+  if (Q(input.days) === 0) return { ok: true, resourceCount: 0, cells: [] }
+  const max = input.maxResources ?? 30
+  const busyOn = (r: number, d: IsoDate) => Math.min(4, Q(input.busy.get(r)?.get(d) ?? 0))
+  const hasRoom = (r: number) => input.workingDays.some((d) => busyOn(r, d) < 4)
+  const candidates: number[] = []
+  for (const r of input.preferred) if (!candidates.includes(r) && hasRoom(r)) candidates.push(r)
+  for (let r = 1; r <= input.existingTop; r++) if (!candidates.includes(r) && hasRoom(r)) candidates.push(r)
+  for (let r = input.existingTop + 1; r <= max; r++) candidates.push(r)
+  if (candidates.length === 0) return { ok: false, error: `Impossible de placer ${input.days} j avec ${max} ressources au plus.` }
+
+  const res = allocate({
+    strategy: input.strategy,
+    workingDays: input.workingDays,
+    lines: [{ prestationId: input.prestationId, days: input.days }],
+    absences: new Map(
+      candidates.map((r, i) => [i + 1, new Map(input.workingDays.map((d) => [d, busyOn(r, d) / 4] as [IsoDate, number]))]),
+    ),
+    maxResources: candidates.length,
+  })
+  if (!res.ok) return res
+  const cells = res.cells.map((c) => ({ ...c, rank: candidates[c.rank - 1] }))
+  return { ok: true, resourceCount: cells.reduce((m, c) => Math.max(m, c.rank), 0), cells }
+}
+
 /**
  * Jours d'absence d'une ressource générique répartis uniformément sur une
  * période (décision 2 : sa période de présence) : jours entiers espacés

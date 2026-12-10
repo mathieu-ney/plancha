@@ -84,8 +84,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const { project, phases, sprints, members } = settings
   const { start, setStart, days, today, setWeeks } = useCalendarWindow(project, focus)
   const [scale, setScale] = useState<Scale>('day')
-  const [filter, setFilter] = useState('')
+  const [roleFilter, setFilter] = useState('')
   const [grouping, setGrouping] = useGrouping()
+  // Le filtre par prestation n'existe qu'en regroupement par rôle (par prestation, chaque groupe en tient lieu).
+  const filter = grouping === 'role' ? roleFilter : ''
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
   const [saving, setSaving] = useState(0)
@@ -642,7 +644,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         )}
         <div className="form-row" style={{ gap: 6 }}>
           <GroupingToggle value={grouping} onChange={setGrouping} />
-          <label className="inline">
+          {grouping === 'role' && <label className="inline">
             Prestation
             <select className="field boxed" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
               <option value="">Toutes</option>
@@ -658,7 +660,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 </optgroup>
               ))}
             </select>
-          </label>
+          </label>}
           {scale === 'day' && (
             <button
               type="button"

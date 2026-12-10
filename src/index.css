@@ -150,6 +150,8 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .btn.primary:hover { background: var(--accent-hover); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); }
 .btn.ghost:hover { background: var(--surface-2); color: var(--text); }
+.btn.ghost.danger { color: var(--danger); }
+.btn.ghost.danger:hover { background: var(--danger-soft); }
 .btn.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
 .icon-btn {
   width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
@@ -639,6 +641,12 @@ button.phase-status.off:hover { background: #ffe3cf; }
 table.cal tr.role-row th.sticky .role-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 table.cal tr.role-row th.sticky .role-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .role-head .phase-status { flex: none; margin-left: auto; }
+.role-head .chip.warn { flex: none; }
+.role-head .presta-spread { flex: none; margin-left: auto; height: 24px; }
+table.spread-lines { width: 100%; }
+table.spread-lines td, table.spread-lines th { padding: 4px 6px; }
+table.spread-lines .field { width: 100%; }
+td.warn-ink { color: var(--warn-ink); font-weight: 600; }
 .phase-status.accent { background: var(--accent-soft); color: var(--accent-ink); }
 button.phase-status.ok, button.phase-status.accent { cursor: pointer; }
 button.phase-status.ok:hover { background: #d3eedb; }
@@ -708,11 +716,15 @@ table.cal tr.role-row th.sticky .role-name { flex: 0 1 auto; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 14px; }
 .modal-form { display: grid; gap: 12px; }
 .modal-form label { display: grid; gap: 4px; font-size: 11px; font-weight: 600; color: var(--text-2); }
-.modal-form .field { width: 100%; box-sizing: border-box; }
+.modal-form .field { width: 100%; box-sizing: border-box; font-size: 13px; font-weight: 400; color: var(--text); }
 .modal-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .modal-form .small { font-size: 12px; margin: 0; line-height: 1.45; }
 .modal-error { margin: 0; font-size: 12px; color: var(--warn-ink); }
 .modal-row.three { grid-template-columns: 1fr 1fr 0.8fr; }
+.modal-section { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.modal-section legend { padding: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--text-2); }
+.modal-roles { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.modal-cost { display: grid; grid-template-columns: 1fr 130px 24px; gap: 6px; align-items: center; }
 
 /* Calendriers : rectangle tracé au cliquer-glisser, et cadre autour du bloc sélectionné */
 .sel-marquee { position: fixed; z-index: 30; pointer-events: none; border: 1px solid var(--accent); background: rgb(67 56 202 / 8%); border-radius: 2px; }

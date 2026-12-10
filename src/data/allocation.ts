@@ -3,7 +3,7 @@
  * planifiée par jour, répartition automatique, réinitialisation et retouches.
  */
 import type { Transaction } from '@electric-sql/pglite'
-import { allocateLines, spreadAbsence, type Strategy } from '../domain/allocation'
+import { allocateLines, allocateLocal, spreadAbsence, type Strategy } from '../domain/allocation'
 import { isWeekend, type IsoDate } from '../domain/dates'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { imputeEdit } from '../domain/imputation'
@@ -185,6 +185,123 @@ async function spreadInTx(
 /** « Répartir » un couple phase × rôle du brouillon (écrase ses charges planifiées, décision 3). */
 export function spreadPhaseRole(versionId: string, phaseId: string, roleId: string): Promise<SpreadResult> {
   return writeTx((tx) => spreadInTx(tx, versionId, phaseId, roleId))
+}
+
+/**
+ * « Répartir » une seule prestation, rôle par rôle, avec le mode choisi pour chaque ligne
+ * (null : celui du rôle). Les autres prestations de la phase restent en place. Une fois
+ * toutes les lignes du couple phase × rôle planifiées, le couple passe « retouché » :
+ * « Répartir ce qui est à faire » ne l'écrase plus.
+ */
+export function spreadPrestation(
+  versionId: string,
+  prestationId: string,
+  roles: { roleId: string; strategy: Strategy | null }[],
+): Promise<void> {
+  return writeTx(async (tx) => {
+    const ctx = await context(tx, versionId)
+    const { rows: pr } = await tx.query<{ label: string; phase_id: string; s: string; e: string }>(
+      `select p.label, p.phase_id, ph.start_date::text as s, ph.end_date::text as e
+       from prestation p join phase ph on ph.id = p.phase_id where p.id = $1`,
+      [prestationId],
+    )
+    if (!pr[0]) throw new Error('Prestation introuvable.')
+    const { phase_id: phaseId, s, e } = pr[0]
+    const wd = workingDays(s, e, ctx.holidays)
+
+    for (const { roleId, strategy } of roles) {
+      const { rows: role } = await tx.query<{ strategy: Strategy; label: string; code: string }>(
+        `select pr.strategy, r.label, r.code from project_role pr join role r on r.id = pr.role_id
+         where pr.project_id = $1 and pr.role_id = $2`,
+        [ctx.projectId, roleId],
+      )
+      if (!role[0]) throw new Error('Rôle introuvable.')
+      const { rows: line } = await tx.query<{ days: number }>(
+        `update load_line set strategy = $4 where version_id = $1 and prestation_id = $2 and role_id = $3
+         returning days::float8 as days`,
+        [versionId, prestationId, roleId, strategy],
+      )
+      const { rows: existing } = await tx.query<{ id: string; rank: number; absence_days: number }>(
+        `select id, rank, absence_days::float8 as absence_days from generic_resource
+         where project_id = $1 and role_id = $2 order by rank`,
+        [ctx.projectId, roleId],
+      )
+      const rankOf = new Map(existing.map((g) => [g.id, g.rank]))
+      const busy = new Map(
+        existing.filter((g) => g.absence_days > 0).map((g) => [g.rank, spreadAbsence(g.absence_days, ctx.projectDays)]),
+      )
+      // Charge du rôle déjà planifiée sur la phase : les autres prestations occupent, la nôtre indique ses ressources.
+      const { rows: planned } = await tx.query<{ generic_resource_id: string; prestation_id: string; date: string; days: number }>(
+        `select pl.generic_resource_id, pl.prestation_id, pl.date::text as date, pl.days::float8 as days
+         from planned_load pl join generic_resource g on g.id = pl.generic_resource_id
+         where pl.version_id = $1 and g.role_id = $2 and pl.date between $3 and $4`,
+        [versionId, roleId, s, e],
+      )
+      const preferred = new Set<number>()
+      for (const p of planned) {
+        const rank = rankOf.get(p.generic_resource_id)
+        if (rank === undefined) continue
+        if (p.prestation_id === prestationId) {
+          preferred.add(rank)
+          continue
+        }
+        const m = busy.get(rank) ?? new Map<IsoDate, number>()
+        m.set(p.date, (m.get(p.date) ?? 0) + p.days)
+        busy.set(rank, m)
+      }
+
+      const result = allocateLocal({
+        workingDays: wd,
+        prestationId,
+        days: line[0]?.days ?? 0,
+        strategy: strategy ?? role[0].strategy,
+        busy,
+        preferred: [...preferred].sort((a, b) => a - b),
+        existingTop: existing.reduce((m, g) => Math.max(m, g.rank), 0),
+      })
+      if (!result.ok) throw new Error(`${pr[0].label} · ${role[0].code} : ${result.error}`)
+
+      const idByRank = new Map(existing.map((g) => [g.rank, g.id]))
+      for (const rank of new Set(result.cells.map((c) => c.rank))) {
+        if (idByRank.has(rank)) continue
+        const { rows } = await tx.query<{ id: string }>(
+          `insert into generic_resource (project_id, role_id, rank, label) values ($1, $2, $3, $4) returning id`,
+          [ctx.projectId, roleId, rank, `${role[0].label} ${rank}`],
+        )
+        idByRank.set(rank, rows[0].id)
+      }
+
+      await tx.query(
+        `delete from planned_load pl using generic_resource g
+         where pl.version_id = $1 and pl.prestation_id = $2 and pl.generic_resource_id = g.id and g.role_id = $3`,
+        [versionId, prestationId, roleId],
+      )
+      if (result.cells.length) {
+        await tx.query(
+          `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
+           select $1, $2, unnest($3::uuid[]), unnest($4::date[]), unnest($5::numeric[])`,
+          [
+            versionId,
+            prestationId,
+            result.cells.map((c) => idByRank.get(c.rank)),
+            result.cells.map((c) => c.date),
+            result.cells.map((c) => c.days),
+          ],
+        )
+      }
+
+      // Toutes les lignes du couple planifiées en entier : le couple est « retouché ».
+      const { rows: gaps } = await tx.query(
+        `select 1 from load_line l join prestation p on p.id = l.prestation_id
+         where l.version_id = $1 and p.phase_id = $2 and l.role_id = $3
+           and abs(l.days - coalesce((
+             select sum(pl.days) from planned_load pl join generic_resource g on g.id = pl.generic_resource_id
+             where pl.version_id = l.version_id and pl.prestation_id = l.prestation_id and g.role_id = l.role_id), 0)) > 0.001`,
+        [versionId, phaseId, roleId],
+      )
+      if (gaps.length === 0) await setAllocationStatus(tx, versionId, phaseId, roleId, 'manual', null)
+    }
+  })
 }
 
 /** Couples phase × rôle portant des lignes de charge, avec leur état de répartition. */

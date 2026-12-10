@@ -586,7 +586,7 @@ function ExtraCostsCard({ projectId, prestations }: { projectId: string; prestat
                 <Fragment key={c.id}>
                   <tr className="phase-row">
                     <td colSpan={3}>
-                      <strong>{c.label}</strong> <span className="muted">{c.category ? `${c.category} · ` : ''}{label(c)}</span>
+                      <strong>{c.label}</strong> <span className="muted">{label(c)}</span>
                     </td>
                     <td className="num">
                       <strong>{fmtEur(actual)}</strong>

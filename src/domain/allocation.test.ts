@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocate, allocateLines, spreadAbsence, type AllocCell, type AllocInput } from './allocation'
+import { allocate, allocateLines, allocateLocal, spreadAbsence, type AllocCell, type AllocInput } from './allocation'
 import { addDays, isoDow, mondayOf, type IsoDate } from './dates'
 import { imputeEdit } from './imputation'
 
@@ -251,5 +251,41 @@ describe('répartition par prestation (mode par ligne, ressources partagées)', 
     const r = allocateLines({ workingDays: wd, maxResources: 1, lines: lines(['A', 20, 'asap'], ['B', 1, 'uniform']) })
     expect(r.ok).toBe(false)
     if (!r.ok && 'prestationId' in r) expect(r.prestationId).toBe('B')
+  })
+})
+
+describe('répartition locale d’une prestation (les autres restent en place)', () => {
+  const wd = weekdays(10)
+  const full = (dates: IsoDate[]) => new Map(dates.map((d) => [d, 1]))
+  const sum = (cells: AllocCell[]) => cells.reduce((t, c) => t + c.days, 0)
+  const ok = (r: ReturnType<typeof allocateLocal>) => {
+    if (!r.ok) throw new Error(r.error)
+    return r
+  }
+
+  it('place toute la charge, sans dépasser 1 j par ressource et par jour', () => {
+    const busy = new Map([[1, new Map(wd.slice(0, 5).map((d) => [d, 0.5]))]])
+    const r = ok(allocateLocal({ workingDays: wd, prestationId: 'P', days: 7, strategy: 'uniform', busy, preferred: [], existingTop: 1 }))
+    expect(sum(r.cells)).toBe(7)
+    expect(r.cells.every((c) => c.prestationId === 'P')).toBe(true)
+    for (const c of r.cells) expect(c.days + (busy.get(c.rank)?.get(c.date) ?? 0)).toBeLessThanOrEqual(1)
+  })
+
+  it('saute une ressource saturée par les autres prestations et en crée une nouvelle', () => {
+    const r = ok(
+      allocateLocal({ workingDays: wd, prestationId: 'P', days: 4, strategy: 'asap', busy: new Map([[1, full(wd)]]), preferred: [], existingTop: 1 }),
+    )
+    expect(r.cells.every((c) => c.rank === 2)).toBe(true)
+    expect(r.resourceCount).toBe(2)
+  })
+
+  it('essaie d’abord les ressources déjà utilisées par la prestation', () => {
+    const r = ok(allocateLocal({ workingDays: wd, prestationId: 'P', days: 3, strategy: 'asap', busy: new Map(), preferred: [3], existingTop: 3 }))
+    expect(r.cells.every((c) => c.rank === 3)).toBe(true)
+  })
+
+  it('zéro jour : rien à placer', () => {
+    const r = ok(allocateLocal({ workingDays: wd, prestationId: 'P', days: 0, strategy: 'uniform', busy: new Map(), preferred: [], existingTop: 0 }))
+    expect(r.cells).toEqual([])
   })
 })

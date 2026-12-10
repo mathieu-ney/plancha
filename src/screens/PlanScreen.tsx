@@ -15,15 +15,13 @@ import {
   removePrestationFromVersion,
   saveVersion,
   setLoadLine,
-  setLoadLineStrategy,
   setPrestationBudget,
   setVersionLabel,
-  STRATEGIES,
   updateExtraCost,
-  updatePrestation,
+  savePrestation,
+  type PrestationEdits,
   type AllocationState,
   type PlanVersion,
-  type Strategy,
   type ProjectSettings,
 } from '../data'
 import { fmtShort, todayIso } from '../domain/dates'
@@ -36,6 +34,7 @@ import { PlanCalendar } from './PlanCalendar'
 import { act, confirmAction, fmtEur, parseNum } from '../ui/actions'
 import { Field, Hint, IconButton } from '../ui/components'
 import { useQuery } from '../ui/hooks'
+import { Modal } from '../ui/modal'
 
 const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)
 const fmtPct = (r: number | null) => (r === null ? '—' : `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(r * 100)} %`)
@@ -175,7 +174,6 @@ export function PlanScreen({ projectId }: { projectId: string }) {
           table={table}
           compareTable={compareTable}
           compareLabel={compare ? `V${compare.number}` : undefined}
-          strategies={content?.strategies}
           holidays={holidays}
         />
       )}
@@ -338,14 +336,11 @@ function PlanGrid({
   compareLabel,
   planned,
   allocations,
-  strategies,
   holidays,
 }: {
   holidays: Set<string>
   planned: Map<string, number>
   allocations: AllocationState[]
-  /** Mode choisi par ligne de charge (prestation|rôle) ; absent : celui du rôle. */
-  strategies: Map<string, Strategy> | undefined
   settings: ProjectSettings
   version: PlanVersion
   table: PlanTable
@@ -395,8 +390,7 @@ function PlanGrid({
   return (
     <>
     <div className="form-row unit-row">
-      <span className="muted">Charge par rôle en</span>
-      <div className="seg" role="tablist" aria-label="Unité de saisie">
+      <div className="seg" role="tablist" aria-label="Unité de saisie de la charge par rôle">
         <button type="button" className={unit === 'days' ? 'active' : ''} onClick={() => setUnit('days')} title="Jours de charge par rôle">
           jours
         </button>
@@ -468,20 +462,7 @@ function PlanGrid({
                     unit={unit}
                     wd={wdPhase.get(block.phase.id) ?? 0}
                   />
-                  <td className="actions">
-                    {editable && (
-                      <button
-                        type="button"
-                        className="btn ghost small"
-                        onClick={() => {
-                          setAdding(block.phase.id)
-                          setNewLabel('')
-                        }}
-                      >
-                        + Prestation
-                      </button>
-                    )}
-                  </td>
+                  <td className="actions" />
                 </tr>
                 {block.rows.map((row, i) => (
                   <PrestationRows
@@ -503,16 +484,28 @@ function PlanGrid({
                     unit={unit}
                     wd={wdPhase.get(block.phase.id) ?? 0}
                     spread={(roleId) => allocations.some((a) => a.phase_id === block.phase.id && a.role_id === roleId)}
-                    strategyOf={(roleId) => ({
-                      chosen: strategies?.get(lineKey(row.id, roleId)) ?? null,
-                      role: settings.roles.find((x) => x.role.id === roleId)?.strategy ?? 'uniform',
-                    })}
                   />
                 ))}
-                {block.rows.length === 0 && adding !== block.phase.id && (
+                {block.rows.length === 0 && !editable && (
                   <tr>
                     <td colSpan={cols} className="muted indent">
-                      Aucune prestation{editable ? ' — « + Prestation » pour en ajouter une.' : '.'}
+                      Aucune prestation.
+                    </td>
+                  </tr>
+                )}
+                {editable && adding !== block.phase.id && (
+                  <tr className="add-presta-row">
+                    <td colSpan={cols} className="indent">
+                      <button
+                        type="button"
+                        className="btn ghost small"
+                        onClick={() => {
+                          setAdding(block.phase.id)
+                          setNewLabel('')
+                        }}
+                      >
+                        + Prestation
+                      </button>
                     </td>
                   </tr>
                 )}
@@ -680,15 +673,12 @@ function PrestationRows({
   phases,
   planned,
   spread,
-  strategyOf,
   unit,
   wd,
 }: {
   unit: LoadUnit
   /** Jours ouvrés de la phase (base des ETP). */
   wd: number
-  /** Mode de répartition de la ligne (prestation × rôle) : choisi, sinon celui du rôle. */
-  strategyOf: (roleId: string) => { chosen: Strategy | null; role: Strategy }
   planned: Map<string, number>
   /** Le couple phase × rôle a déjà été réparti (ou saisi à la main). */
   spread: (roleId: string) => boolean
@@ -707,34 +697,43 @@ function PrestationRows({
   phases: { id: string; name: string }[]
 }) {
   const f = row.figures
-  const [costLabel, setCostLabel] = useState('')
-  const [costCat, setCostCat] = useState('')
-  const remove = () => {
-    if (confirmAction(`Retirer « ${row.label} » de cette version (budget, charges et coûts) ?`))
-      void act(removePrestationFromVersion(versionId, row.id))
+  /** Coût hors équipe en cours de saisie (null : bouton d'ajout seul). */
+  const [draft, setDraft] = useState<{ label: string; amount: string } | null>(null)
+  const draftError = draft ? validEur(draft.amount) : null
+  const draftOk = !!draft && draft.label.trim() !== '' && !draftError
+  const [editing, setEditing] = useState(false)
+  const remove = async () => {
+    if (!confirmAction(`Retirer « ${row.label} » de cette version (budget, charges et coûts) ?`)) return
+    if (await act(removePrestationFromVersion(versionId, row.id))) setEditing(false)
   }
   const addCost = async () => {
-    if (!costLabel.trim()) return
-    if (await act(addExtraCost(versionId, row.id, costLabel, costCat))) {
-      setCostLabel('')
-      setCostCat('')
-    }
+    if (!draft || !draftOk) return
+    const amount = draft.amount.trim() ? parseNum(draft.amount) : 0
+    if (await act(addExtraCost(versionId, row.id, draft.label, amount))) setDraft(null)
   }
   const refCost = (id: string) => ref_?.extraCosts.find((e) => e.id === id)?.amount
 
   return (
     <>
+      {editing && (
+        <PrestationModal
+          row={row}
+          roles={roles}
+          phases={phases}
+          onCancel={() => setEditing(false)}
+          onRemove={() => void remove()}
+          onSubmit={async (edits) => {
+            if (await act(savePrestation(versionId, row.id, edits))) setEditing(false)
+          }}
+        />
+      )}
       <tr className="presta-row">
         <td>
           <div className="presta-label">
-            <button type="button" className="disclosure" onClick={onToggle} aria-expanded={open} title="Détails : répartition, phase, coûts hors équipe">
+            <button type="button" className="disclosure" onClick={onToggle} aria-expanded={open} title="Coûts hors équipe">
               {open ? '▾' : '▸'}
             </button>
-            {editable ? (
-              <Field value={row.label} onCommit={(v) => act(updatePrestation(versionId, row.id, { label: v }))} />
-            ) : (
-              <span>{row.label}</span>
-            )}
+            <span className="presta-name">{row.label}</span>
             {isNew && <span className="chip accent" title={`Absente de la ${compareLabel}`}>nouvelle</span>}
           </div>
         </td>
@@ -798,14 +797,14 @@ function PrestationRows({
         <td className="actions">
           {editable && (
             <>
+              <IconButton label="Modifier la prestation" onClick={() => setEditing(true)}>
+                ✎
+              </IconButton>
               <IconButton label="Monter" onClick={() => act(movePrestation(versionId, row.id, -1))} disabled={first}>
                 ↑
               </IconButton>
               <IconButton label="Descendre" onClick={() => act(movePrestation(versionId, row.id, 1))} disabled={last}>
                 ↓
-              </IconButton>
-              <IconButton label="Retirer de la version" danger onClick={remove}>
-                ✕
               </IconButton>
             </>
           )}
@@ -813,87 +812,15 @@ function PrestationRows({
       </tr>
       {open && (
         <>
-          {roles.some((r) => (f.byRole[r.id] ?? 0) > 0) && (
-            <tr className="sub-row">
-              <td colSpan={roles.length + 7}>
-                <div className="form-row indent2 strategy-row">
-                  <span className="muted">Répartition :</span>
-                  {roles
-                    .filter((r) => (f.byRole[r.id] ?? 0) > 0)
-                    .map((r) => {
-                      const s = strategyOf(r.id)
-                      const roleLabel = STRATEGIES.find((x) => x.value === s.role)?.label
-                      return (
-                        <label key={r.id} className="inline">
-                          <strong>{r.code}</strong>
-                          {editable ? (
-                            <select
-                              className={`field boxed${s.chosen ? ' chosen' : ''}`}
-                              value={s.chosen ?? ''}
-                              aria-label={`Mode de répartition ${r.code} ${row.label}`}
-                              onChange={(e) =>
-                                act(setLoadLineStrategy(versionId, row.id, r.id, (e.target.value || null) as Strategy | null))
-                              }
-                            >
-                              <option value="">Mode du rôle ({roleLabel})</option>
-                              {STRATEGIES.map((x) => (
-                                <option key={x.value} value={x.value} title={x.hint}>
-                                  {x.label}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <span>{STRATEGIES.find((x) => x.value === (s.chosen ?? s.role))?.label}{s.chosen ? '' : ' (mode du rôle)'}</span>
-                          )}
-                        </label>
-                      )
-                    })}
-                </div>
-              </td>
-            </tr>
-          )}
-          {editable && (
-            <tr className="sub-row">
-              <td colSpan={roles.length + 7}>
-                <label className="inline indent2">
-                  Phase
-                  <select
-                    className="field boxed"
-                    style={{ width: 220 }}
-                    value={row.phase_id}
-                    onChange={(e) => act(updatePrestation(versionId, row.id, { phase_id: e.target.value }))}
-                  >
-                    {phases.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <span className="muted"> — libellé et phase valent pour toutes les versions.</span>
-              </td>
-            </tr>
-          )}
           {row.extraCosts.map((e) => (
             <tr key={e.id} className="sub-row">
               <td colSpan={roles.length + 3}>
                 <div className="form-row indent2" style={{ gap: 4 }}>
                   <span className="muted">Hors équipe :</span>
                   {editable ? (
-                    <>
-                      <Field value={e.label} width={220} onCommit={(v) => act(updateExtraCost(versionId, e.id, { label: v }))} />
-                      <Field
-                        value={e.category}
-                        width={150}
-                        placeholder="Catégorie"
-                        onCommit={(v) => act(updateExtraCost(versionId, e.id, { category: v }))}
-                      />
-                    </>
+                    <Field value={e.label} width={260} onCommit={(v) => act(updateExtraCost(versionId, e.id, { label: v }))} />
                   ) : (
-                    <>
-                      <span>{e.label}</span>
-                      {e.category && <span className="chip">{e.category}</span>}
-                    </>
+                    <span>{e.label}</span>
                   )}
                 </div>
               </td>
@@ -928,41 +855,246 @@ function PrestationRows({
               </td>
             </tr>
           )}
-          {editable && (
+          {editable && !draft && (
             <tr className="sub-row">
               <td colSpan={roles.length + 7}>
-                <form
-                  className="form-row indent2"
-                  style={{ gap: 4 }}
-                  onSubmit={(ev) => {
-                    ev.preventDefault()
-                    void addCost()
-                  }}
-                >
+                <button type="button" className="btn ghost small indent2" onClick={() => setDraft({ label: '', amount: '' })}>
+                  + Coût hors équipe
+                </button>
+              </td>
+            </tr>
+          )}
+          {editable && draft && (
+            <tr
+              className="sub-row"
+              onKeyDown={(ev) => {
+                if (ev.key === 'Enter') {
+                  ev.preventDefault()
+                  void addCost()
+                } else if (ev.key === 'Escape') setDraft(null)
+              }}
+            >
+              <td colSpan={roles.length + 3}>
+                <div className="form-row indent2" style={{ gap: 4 }}>
+                  <span className="muted">Hors équipe :</span>
                   <input
                     className="field boxed"
-                    style={{ width: 220 }}
-                    placeholder="Coût hors équipe (ex. licence)"
-                    value={costLabel}
-                    onChange={(ev) => setCostLabel(ev.target.value)}
+                    style={{ width: 260 }}
+                    placeholder="Libellé (ex. licence)"
+                    aria-label="Libellé du coût hors équipe"
+                    autoFocus
+                    value={draft.label}
+                    onChange={(ev) => setDraft({ ...draft, label: ev.target.value })}
                   />
-                  <input
-                    className="field boxed"
-                    style={{ width: 150 }}
-                    placeholder="Catégorie"
-                    value={costCat}
-                    onChange={(ev) => setCostCat(ev.target.value)}
-                  />
-                  <button type="submit" className="btn ghost small" disabled={!costLabel.trim()}>
-                    + Coût hors équipe
-                  </button>
-                </form>
+                </div>
+              </td>
+              <td className="num">
+                <input
+                  className={`field boxed num${draftError ? ' invalid' : ''}`}
+                  placeholder="Montant (€)"
+                  aria-label="Montant du coût hors équipe"
+                  title={draftError ?? undefined}
+                  value={draft.amount}
+                  onChange={(ev) => setDraft({ ...draft, amount: ev.target.value })}
+                />
+              </td>
+              <td colSpan={2} />
+              <td className="actions">
+                <button type="button" className="btn primary small" disabled={!draftOk} onClick={() => void addCost()}>
+                  Ajouter
+                </button>
+                <IconButton label="Annuler" onClick={() => setDraft(null)}>
+                  ✕
+                </IconButton>
               </td>
             </tr>
           )}
         </>
       )}
     </>
+  )
+}
+
+type CostDraft = { key: string; id?: string; label: string; amount: string }
+
+/**
+ * Modale d'édition d'une prestation : libellé et phase (communs à toutes les versions),
+ * charge par rôle, budget et coûts hors équipe (propres à la version). Tout est enregistré d'un coup.
+ */
+function PrestationModal({
+  row,
+  roles,
+  phases,
+  onCancel,
+  onRemove,
+  onSubmit,
+}: {
+  row: PrestationRow
+  roles: { id: string; code: string }[]
+  phases: { id: string; name: string }[]
+  onCancel: () => void
+  /** Retire la prestation de la version (après confirmation). */
+  onRemove: () => void
+  onSubmit: (edits: PrestationEdits) => void
+}) {
+  const f = row.figures
+  const num = (n: number) => (n ? fmtNum(n) : '')
+  const toNum = (v: string) => (v.trim() ? parseNum(v) : 0)
+  const [label, setLabel] = useState(row.label)
+  const [phaseId, setPhaseId] = useState(row.phase_id)
+  const [budget, setBudget] = useState(num(f.budget))
+  const [loads, setLoads] = useState<Record<string, string>>(() =>
+    Object.fromEntries(roles.map((r) => [r.id, num(f.byRole[r.id] ?? 0)])),
+  )
+  const [costs, setCosts] = useState<CostDraft[]>(() =>
+    row.extraCosts.map((e) => ({ key: e.id, id: e.id, label: e.label, amount: num(e.amount) })),
+  )
+  const setCost = (key: string, patch: Partial<CostDraft>) => setCosts((cs) => cs.map((c) => (c.key === key ? { ...c, ...patch } : c)))
+
+  const errors = {
+    label: label.trim() ? null : 'Libellé obligatoire.',
+    budget: validEur(budget),
+    loads: Object.fromEntries(roles.map((r) => [r.id, validDays(loads[r.id] ?? '')])),
+    costs: Object.fromEntries(costs.map((c) => [c.key, c.label.trim() ? validEur(c.amount) : 'Libellé obligatoire.'])),
+  }
+  const valid =
+    !errors.label && !errors.budget && Object.values(errors.loads).every((e) => !e) && Object.values(errors.costs).every((e) => !e)
+
+  // Seules les valeurs changées sont envoyées (une charge modifiée rend la répartition « à refaire »).
+  const edits = (): PrestationEdits => {
+    const out: PrestationEdits = {}
+    if (label.trim() !== row.label) out.label = label
+    if (phaseId !== row.phase_id) out.phase_id = phaseId
+    if (Math.abs(toNum(budget) - f.budget) > 0.001) out.budget = toNum(budget)
+    const changedLoads = roles.filter((r) => Math.abs(toNum(loads[r.id] ?? '') - (f.byRole[r.id] ?? 0)) > 0.001)
+    if (changedLoads.length) out.loads = Object.fromEntries(changedLoads.map((r) => [r.id, toNum(loads[r.id] ?? '')]))
+    const added = costs.filter((c) => !c.id).map((c) => ({ label: c.label, amount: toNum(c.amount) }))
+    const updated = costs.flatMap((c) => {
+      const before = row.extraCosts.find((e) => e.id === c.id)
+      if (!before) return []
+      const u: { id: string; label?: string; amount?: number } = { id: before.id }
+      if (c.label.trim() !== before.label) u.label = c.label
+      if (Math.abs(toNum(c.amount) - before.amount) > 0.001) u.amount = toNum(c.amount)
+      return u.label !== undefined || u.amount !== undefined ? [u] : []
+    })
+    const removed = row.extraCosts.filter((e) => !costs.some((c) => c.id === e.id)).map((e) => e.id)
+    if (added.length || updated.length || removed.length) out.costs = { added, updated, removed }
+    return out
+  }
+  const changed = Object.keys(edits()).length > 0
+
+  return (
+    <Modal
+      title="Modifier la prestation"
+      onClose={onCancel}
+      width={560}
+      footer={
+        <>
+          <button type="button" className="btn ghost danger" style={{ marginRight: 'auto' }} onClick={onRemove}>
+            Retirer de la version
+          </button>
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Annuler
+          </button>
+          <button type="submit" form="presta-form" className="btn primary" disabled={!valid || !changed}>
+            Enregistrer
+          </button>
+        </>
+      }
+    >
+      <form
+        id="presta-form"
+        className="modal-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (valid && changed) onSubmit(edits())
+        }}
+      >
+        <div className="modal-row">
+          <label>
+            Libellé
+            <input className={`field boxed${errors.label ? ' invalid' : ''}`} value={label} onChange={(e) => setLabel(e.target.value)} />
+          </label>
+          <label>
+            Phase
+            <select className="field boxed" value={phaseId} onChange={(e) => setPhaseId(e.target.value)}>
+              {phases.map((ph) => (
+                <option key={ph.id} value={ph.id}>
+                  {ph.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="muted small">
+          Libellé et phase valent pour toutes les versions du plan ; charge, budget et coûts, pour cette version seulement.
+          {phaseId !== row.phase_id && ' Changer de phase oblige à refaire la répartition dans le Calendrier.'}
+        </p>
+
+        <fieldset className="modal-section">
+          <legend>Charge (jours)</legend>
+          <div className="modal-roles">
+            {roles.map((r) => (
+              <label key={r.id}>
+                {r.code}
+                <input
+                  className={`field boxed num${errors.loads[r.id] ? ' invalid' : ''}`}
+                  placeholder="0"
+                  title={errors.loads[r.id] ?? undefined}
+                  value={loads[r.id] ?? ''}
+                  onChange={(e) => setLoads({ ...loads, [r.id]: e.target.value })}
+                />
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <label style={{ maxWidth: 200 }}>
+          Budget (€)
+          <input
+            className={`field boxed num${errors.budget ? ' invalid' : ''}`}
+            placeholder="0"
+            title={errors.budget ?? undefined}
+            value={budget}
+            onChange={(e) => setBudget(e.target.value)}
+          />
+        </label>
+
+        <fieldset className="modal-section">
+          <legend>Coûts hors équipe</legend>
+          {costs.length === 0 && <p className="muted small">Aucun coût hors équipe.</p>}
+          {costs.map((c) => (
+            <div key={c.key} className="modal-cost">
+              <input
+                className={`field boxed${c.label.trim() ? '' : ' invalid'}`}
+                placeholder="Libellé (ex. licence)"
+                aria-label="Libellé du coût"
+                value={c.label}
+                onChange={(e) => setCost(c.key, { label: e.target.value })}
+              />
+              <input
+                className={`field boxed num${c.label.trim() && errors.costs[c.key] ? ' invalid' : ''}`}
+                placeholder="Montant (€)"
+                aria-label={`Montant ${c.label}`}
+                value={c.amount}
+                onChange={(e) => setCost(c.key, { amount: e.target.value })}
+              />
+              <IconButton label="Retirer ce coût" danger onClick={() => setCosts((cs) => cs.filter((x) => x.key !== c.key))}>
+                ✕
+              </IconButton>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="btn ghost small"
+            style={{ justifySelf: 'start' }}
+            onClick={() => setCosts((cs) => [...cs, { key: `new-${Date.now()}`, label: '', amount: '' }])}
+          >
+            + Coût hors équipe
+          </button>
+        </fieldset>
+      </form>
+    </Modal>
   )
 }
 
