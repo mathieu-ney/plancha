@@ -7,6 +7,19 @@ export function ToastHost() {
   return (
     <div className={`toast ${t.kind === 'error' ? 'error' : ''}`} role="status">
       {t.text}
+      {t.action && (
+        <button
+          type="button"
+          className="toast-action"
+          onClick={() => {
+            const run = t.action!.run
+            dismissToast()
+            run()
+          }}
+        >
+          {t.action.label}
+        </button>
+      )}
       <button
         type="button"
         aria-label="Fermer"

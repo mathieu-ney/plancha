@@ -191,7 +191,7 @@ export function spreadPhaseRole(versionId: string, phaseId: string, roleId: stri
  * « Répartir » une seule prestation, rôle par rôle, avec le mode choisi pour chaque ligne
  * (null : celui du rôle). Les autres prestations de la phase restent en place. Une fois
  * toutes les lignes du couple phase × rôle planifiées, le couple passe « retouché » :
- * « Répartir ce qui est à faire » ne l'écrase plus.
+ * « Répartition auto » ne l'écrase plus.
  */
 export function spreadPrestation(
   versionId: string,
@@ -318,14 +318,29 @@ async function pairsOf(tx: Transaction, versionId: string) {
 
 /**
  * Répartit tous les couples jamais répartis ou « à refaire » (les retouches
- * manuelles sont conservées). Renvoie les erreurs éventuelles par couple.
+ * manuelles sont conservées), après avoir enregistré le mode choisi pour chaque
+ * ligne de charge (null : celui du rôle). Renvoie les erreurs éventuelles par couple,
+ * et l'état d'avant pour pouvoir annuler (`restoreSpread`).
  */
-export function spreadPending(versionId: string): Promise<{ done: number; errors: string[] }> {
+export function spreadPending(
+  versionId: string,
+  strategies: { prestationId: string; roleId: string; strategy: Strategy | null }[] = [],
+): Promise<{ done: number; errors: string[]; snapshot: SpreadSnapshot }> {
   return writeTx(async (tx) => {
+    await assertEditable(tx, versionId)
+    const pending = (await pairsOf(tx, versionId)).filter((p) => p.status !== 'auto' && p.status !== 'manual')
+    const snapshot = await snapshotPairs(tx, versionId, pending, strategies)
+    for (const s of strategies) {
+      await tx.query(`update load_line set strategy = $4 where version_id = $1 and prestation_id = $2 and role_id = $3`, [
+        versionId,
+        s.prestationId,
+        s.roleId,
+        s.strategy,
+      ])
+    }
     let done = 0
     const errors: string[] = []
-    for (const p of await pairsOf(tx, versionId)) {
-      if (p.status === 'auto' || p.status === 'manual') continue
+    for (const p of pending) {
       try {
         await spreadInTx(tx, versionId, p.phase_id, p.role_id)
         done++
@@ -333,7 +348,124 @@ export function spreadPending(versionId: string): Promise<{ done: number; errors
         errors.push(e instanceof Error ? e.message : String(e))
       }
     }
-    return { done, errors }
+    return { done, errors, snapshot }
+  })
+}
+
+/** État d'avant une « Répartition auto » : de quoi la défaire entièrement. */
+export type SpreadSnapshot = {
+  pairs: { phase_id: string; role_id: string }[]
+  loads: { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }[]
+  allocations: { phase_id: string; role_id: string; status: string; strategy: string | null }[]
+  strategies: { prestation_id: string; role_id: string; strategy: string | null }[]
+  /** Ressources génériques du projet avant la répartition (celles créées par elle seront retirées). */
+  resourceIds: string[]
+}
+
+async function snapshotPairs(
+  tx: Transaction,
+  versionId: string,
+  pairs: { phase_id: string; role_id: string }[],
+  strategies: { prestationId: string; roleId: string }[],
+): Promise<SpreadSnapshot> {
+  const phases = pairs.map((p) => p.phase_id)
+  const roles = pairs.map((p) => p.role_id)
+  const { rows: loads } = await tx.query<SpreadSnapshot['loads'][number]>(
+    `select pl.prestation_id, pl.generic_resource_id, pl.date::text as date, pl.days::float8 as days
+     from planned_load pl join prestation p on p.id = pl.prestation_id join generic_resource g on g.id = pl.generic_resource_id
+     join (select unnest($2::uuid[]) as ph, unnest($3::uuid[]) as r) t on t.ph = p.phase_id and t.r = g.role_id
+     where pl.version_id = $1`,
+    [versionId, phases, roles],
+  )
+  const { rows: allocations } = await tx.query<SpreadSnapshot['allocations'][number]>(
+    `select a.phase_id, a.role_id, a.status, a.strategy from plan_allocation a
+     join (select unnest($2::uuid[]) as ph, unnest($3::uuid[]) as r) t on t.ph = a.phase_id and t.r = a.role_id
+     where a.version_id = $1`,
+    [versionId, phases, roles],
+  )
+  const { rows: lines } = await tx.query<SpreadSnapshot['strategies'][number]>(
+    `select l.prestation_id, l.role_id, l.strategy from load_line l
+     join (select unnest($2::uuid[]) as p, unnest($3::uuid[]) as r) t on t.p = l.prestation_id and t.r = l.role_id
+     where l.version_id = $1`,
+    [versionId, strategies.map((s) => s.prestationId), strategies.map((s) => s.roleId)],
+  )
+  const { rows: res } = await tx.query<{ id: string }>(
+    `select g.id from generic_resource g join plan_version v on v.project_id = g.project_id where v.id = $1`,
+    [versionId],
+  )
+  return { pairs, loads, allocations, strategies: lines, resourceIds: res.map((r) => r.id) }
+}
+
+/**
+ * « Tout effacer » : retire toute la charge planifiée du brouillon et ses états de
+ * répartition (tout redevient « à répartir »). Les ressources génériques restent.
+ * Renvoie l'état d'avant, pour annuler avec `restoreSpread`.
+ */
+export function clearPlanned(versionId: string): Promise<SpreadSnapshot> {
+  return writeTx(async (tx) => {
+    await context(tx, versionId)
+    const { rows: pairs } = await tx.query<{ phase_id: string; role_id: string }>(
+      `select distinct p.phase_id, g.role_id from planned_load pl
+       join prestation p on p.id = pl.prestation_id join generic_resource g on g.id = pl.generic_resource_id
+       where pl.version_id = $1
+       union
+       select phase_id, role_id from plan_allocation where version_id = $1`,
+      [versionId],
+    )
+    const snapshot = await snapshotPairs(tx, versionId, pairs, [])
+    await tx.query(`delete from planned_load where version_id = $1`, [versionId])
+    await tx.query(`delete from plan_allocation where version_id = $1`, [versionId])
+    return snapshot
+  })
+}
+
+/** Annule une « Répartition auto » : charge planifiée, états, modes et ressources d'avant. */
+export function restoreSpread(versionId: string, snap: SpreadSnapshot): Promise<void> {
+  return writeTx(async (tx) => {
+    await context(tx, versionId)
+    for (const p of snap.pairs) {
+      await clearPair(tx, versionId, p.phase_id, p.role_id)
+      await tx.query(`delete from plan_allocation where version_id = $1 and phase_id = $2 and role_id = $3`, [
+        versionId,
+        p.phase_id,
+        p.role_id,
+      ])
+    }
+    if (snap.loads.length) {
+      await tx.query(
+        `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
+         select $1, unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::date[]), unnest($5::numeric[])`,
+        [
+          versionId,
+          snap.loads.map((l) => l.prestation_id),
+          snap.loads.map((l) => l.generic_resource_id),
+          snap.loads.map((l) => l.date),
+          snap.loads.map((l) => l.days),
+        ],
+      )
+    }
+    for (const a of snap.allocations) {
+      await tx.query(
+        `insert into plan_allocation (version_id, phase_id, role_id, status, strategy) values ($1, $2, $3, $4, $5)`,
+        [versionId, a.phase_id, a.role_id, a.status, a.strategy],
+      )
+    }
+    for (const s of snap.strategies) {
+      await tx.query(`update load_line set strategy = $4 where version_id = $1 and prestation_id = $2 and role_id = $3`, [
+        versionId,
+        s.prestation_id,
+        s.role_id,
+        s.strategy,
+      ])
+    }
+    // Ressources créées par la répartition, si plus rien ne les charge (aucune version, aucun staffing).
+    await tx.query(
+      `delete from generic_resource g using plan_version v
+       where v.id = $1 and g.project_id = v.project_id and not (g.id = any($2::uuid[]))
+         and not exists (select 1 from planned_load pl where pl.generic_resource_id = g.id)
+         and not exists (select 1 from staffed_load s where s.generic_resource_id = g.id)`,
+      [versionId, snap.resourceIds],
+    )
   })
 }
 

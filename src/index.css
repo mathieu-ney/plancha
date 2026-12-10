@@ -675,7 +675,7 @@ button.phase-status.accent:hover { background: #e2e5ff; }
 .phase-menu-line > .muted { text-align: right; }
 .phase-menu-line .field, .strategy-row .field { height: 24px; font-size: 12px; padding: 0 4px; }
 /* Mode propre à la ligne (différent du mode du rôle) : mis en évidence. */
-.phase-menu-line .field.chosen, .strategy-row .field.chosen { border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.phase-menu-line .field.chosen, .strategy-row .field.chosen, .spread-lines .field.chosen { border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .strategy-row { gap: 14px; }
 .strategy-row label { gap: 6px; }
 
@@ -768,3 +768,5 @@ table.cal thead .sprint-link.selectable:hover { color: var(--accent); text-decor
 .legend-help { display: inline-flex; align-items: center; gap: 5px; }
 .version-info .hint { margin-left: -2px; }
 .notice .hint { margin-left: 4px; }
+table.spread-lines tr.spread-group th { background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; padding-top: 10px; }
+.toast .toast-action { font-weight: 600; opacity: 1; text-decoration: underline; text-underline-offset: 2px; }

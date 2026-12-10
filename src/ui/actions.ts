@@ -3,7 +3,9 @@ import { requestConfirm, type ConfirmOptions } from './confirmStore'
 
 // ───────────── Messages (toast) ─────────────
 
-export type Toast = { kind: 'info' | 'error'; text: string } | null
+/** Bouton du message (ex. « Annuler ») : un clic l'exécute et ferme le message. */
+export type ToastAction = { label: string; run: () => unknown }
+export type Toast = { kind: 'info' | 'error'; text: string; action?: ToastAction } | null
 let toast: Toast = null
 const toastListeners = new Set<() => void>()
 let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -24,11 +26,12 @@ export function dismissToast(): void {
   emit()
 }
 
-export function showToast(text: string, kind: 'info' | 'error' = 'info'): void {
-  toast = { kind, text }
+export function showToast(text: string, kind: 'info' | 'error' = 'info', action?: ToastAction): void {
+  toast = { kind, text, action }
   emit()
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(dismissToast, kind === 'error' ? 6000 : 3000)
+  // Un message avec action reste plus longtemps, le temps de cliquer.
+  toastTimer = setTimeout(dismissToast, action ? 10000 : kind === 'error' ? 6000 : 3000)
 }
 
 /** Exécute une écriture ; une erreur est affichée en message, jamais levée. */

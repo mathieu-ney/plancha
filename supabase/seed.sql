@@ -127,7 +127,7 @@ where pr.name = 'Portail Horizon (démo)';
 -- ───────────── Second projet : plan de charge saisi, à répartir ─────────────
 -- Appli Mobile Nova démarre en janvier : la V1 (brouillon) porte budgets et
 -- lignes de charge, mais aucune répartition sur des ressources génériques
--- (« Répartir ce qui est à faire » dans la vue Calendrier). Pas de staffing.
+-- (« Répartition auto » dans la vue Calendrier). Pas de staffing.
 
 insert into project (name, start_date, end_date)
 values ('Appli Mobile Nova (démo)', '2027-01-04', '2027-06-25');

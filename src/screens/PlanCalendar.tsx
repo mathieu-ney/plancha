@@ -1,9 +1,11 @@
 import { Fragment, useMemo, useState, type MouseEvent } from 'react'
 import {
   addGenericResourceWithCell,
+  clearPlanned,
   pastePlannedCells,
   resetPhaseRole,
   restorePlannedCells,
+  restoreSpread,
   setGenericAbsence,
   setPlannedCell,
   setLoadLineStrategy,
@@ -170,11 +172,15 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const status = (phaseId: string, roleId: string) =>
     cal.allocations.find((a) => a.phase_id === phaseId && a.role_id === roleId)
 
-  const pendingCount = [...pairs.lines.keys()].filter((k) => {
-    const [ph, r] = k.split('|')
-    const s = status(ph, r)?.status
-    return !s || s === 'stale'
-  }).length
+  const pendingPairs = new Set(
+    [...pairs.lines.keys()].filter((k) => {
+      const [ph, r] = k.split('|')
+      const s = status(ph, r)?.status
+      return !s || s === 'stale'
+    }),
+  )
+  const pendingCount = pendingPairs.size
+  const [autoOpen, setAutoOpen] = useState(false)
 
   const visibleResources = (roleId: string) =>
     cal.resources.filter(
@@ -263,13 +269,32 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
   }
 
-  const spreadAll = async () => {
-    const p = spreadPending(version.id)
+  const hasPlanned = cal.loads.length > 0
+  const clearAll = async () => {
+    const ok = await confirmAction(
+      'Effacer toute la charge planifiée de ce brouillon, retouches comprises ? Tous les couples phase × rôle repassent « à répartir ».',
+      { title: 'Tout effacer', confirmLabel: 'Tout effacer', danger: true },
+    )
+    if (!ok) return
+    const p = clearPlanned(version.id)
     if (await act(p)) {
+      const snap = await p
+      showToast('Charge planifiée effacée.', 'info', {
+        label: 'Annuler',
+        run: () => act(restoreSpread(version.id, snap), 'Charge planifiée rétablie.'),
+      })
+    }
+  }
+
+  const spreadAll = async (strategies: { prestationId: string; roleId: string; strategy: Strategy | null }[]) => {
+    const p = spreadPending(version.id, strategies)
+    if (await act(p)) {
+      setAutoOpen(false)
       const r = await p
       showToast(
         r.errors.length ? `${r.done} couple(s) répartis ; ${r.errors.join(' ')}` : `${r.done} couple(s) phase × rôle répartis.`,
         r.errors.length ? 'error' : 'info',
+        r.done ? { label: 'Annuler', run: () => act(restoreSpread(version.id, r.snapshot), 'Répartition auto annulée.') } : undefined,
       )
     }
   }
@@ -509,6 +534,36 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           }}
         />
       )}
+      {autoOpen && (
+        <AutoSpreadModal
+          count={pendingCount}
+          groups={phases.flatMap((ph) =>
+            prestations
+              .filter((p) => p.phase_id === ph.id)
+              .map((p) => ({
+                prestationId: p.id,
+                label: p.label,
+                phase: ph.name,
+                lines: settings.roles
+                  .filter(
+                    ({ role }) =>
+                      pendingPairs.has(`${ph.id}|${role.id}`) && (content.lines.get(`${p.id}|${role.id}`) ?? 0) > 0,
+                  )
+                  .map(({ role, strategy }) => ({
+                    roleId: role.id,
+                    code: role.code,
+                    days: content.lines.get(`${p.id}|${role.id}`) ?? 0,
+                    planned: plannedByLine.get(`${p.id}|${role.id}`) ?? 0,
+                    chosen: content.strategies?.get(`${p.id}|${role.id}`) ?? null,
+                    roleStrategy: strategy,
+                  })),
+              }))
+              .filter((g) => g.lines.length > 0),
+          )}
+          onCancel={() => setAutoOpen(false)}
+          onSubmit={spreadAll}
+        />
+      )}
       <div className="cal-toolbar">
         <CalendarNav start={start} setStart={setStart} days={days} phases={phases} />
         <div className="form-row" style={{ gap: 6 }}>
@@ -531,8 +586,13 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
             </select>
           </label>}
           {editable && (
-            <button type="button" className="btn primary small" disabled={pendingCount === 0} onClick={spreadAll}>
-              Répartir ce qui est à faire{pendingCount ? ` (${pendingCount})` : ''}
+            <button type="button" className="btn primary small" disabled={pendingCount === 0} onClick={() => setAutoOpen(true)}>
+              Répartition auto{pendingCount ? ` (${pendingCount})` : ''}
+            </button>
+          )}
+          {editable && (
+            <button type="button" className="btn ghost small" disabled={!hasPlanned} onClick={clearAll}>
+              Tout effacer
             </button>
           )}
         </div>
@@ -755,7 +815,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                       <tr className="res-row">
                         <th className="sticky muted">Aucune ressource générique</th>
                         <td colSpan={days.length} className="muted">
-                          {editable ? '« Répartir ce qui est à faire » crée les ressources génériques.' : ''}
+                          {editable ? '« Répartition auto » crée les ressources génériques.' : ''}
                         </td>
                       </tr>
                     )}
@@ -921,19 +981,12 @@ function SpreadStatus({
                   </span>
                   <span className="muted">{fmtNum(l.days)} j</span>
                   {editable ? (
-                    <select
-                      className={`field boxed${l.chosen ? ' chosen' : ''}`}
-                      value={l.chosen ?? ''}
-                      aria-label={`Mode de répartition ${l.label}`}
-                      onChange={(e) => onStrategy(l.prestationId, (e.target.value || null) as Strategy | null)}
-                    >
-                      <option value="">Mode du rôle ({strategy})</option>
-                      {STRATEGIES.map((x) => (
-                        <option key={x.value} value={x.value} title={x.hint}>
-                          {x.label}
-                        </option>
-                      ))}
-                    </select>
+                    <StrategySelect
+                      chosen={l.chosen}
+                      roleStrategy={roleStrategy}
+                      ariaLabel={`Mode de répartition ${l.label}`}
+                      onChange={(s) => onStrategy(l.prestationId, s)}
+                    />
                   ) : (
                     <span>{labelOf(l.chosen ?? roleStrategy)}</span>
                   )}
@@ -1091,20 +1144,13 @@ function SpreadPrestationModal({
                   </td>
                   <td className="num">{fmtNum(l.days)} j</td>
                   <td>
-                    <select
-                      className="field boxed"
-                      value={modes[l.roleId] ?? ''}
+                    <StrategySelect
+                      chosen={modes[l.roleId] ?? null}
+                      roleStrategy={l.roleStrategy}
                       disabled={!checked.has(l.roleId)}
-                      aria-label={`Mode de répartition ${l.code}`}
-                      onChange={(e) => setModes({ ...modes, [l.roleId]: (e.target.value || null) as Strategy | null })}
-                    >
-                      <option value="">Mode du rôle ({STRATEGIES.find((s) => s.value === l.roleStrategy)?.label})</option>
-                      {STRATEGIES.map((s) => (
-                        <option key={s.value} value={s.value} title={s.hint}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
+                      ariaLabel={`Mode de répartition ${l.code}`}
+                      onChange={(s) => setModes({ ...modes, [l.roleId]: s })}
+                    />
                   </td>
                   <td className={`num${gap ? ' warn-ink' : ''}`} title={gap ? 'Différent de la ligne de charge' : undefined}>
                     {fmtNum(l.planned)} j
@@ -1120,5 +1166,147 @@ function SpreadPrestationModal({
         </p>
       </form>
     </Modal>
+  )
+}
+type AutoGroup = { prestationId: string; label: string; phase: string; lines: SpreadLine[] }
+
+/**
+ * Fenêtre « Répartition auto » : couples phase × rôle jamais répartis ou à refaire,
+ * présentés par prestation, avec le mode de répartition de chaque rôle.
+ * Les couples retouchés à la main ne sont pas concernés.
+ */
+function AutoSpreadModal({
+  count,
+  groups,
+  onCancel,
+  onSubmit,
+}: {
+  count: number
+  groups: AutoGroup[]
+  onCancel: () => void
+  onSubmit: (strategies: { prestationId: string; roleId: string; strategy: Strategy | null }[]) => void
+}) {
+  const key = (g: AutoGroup, l: SpreadLine) => `${g.prestationId}|${l.roleId}`
+  const [modes, setModes] = useState<Record<string, Strategy | null>>(() =>
+    Object.fromEntries(groups.flatMap((g) => g.lines.map((l) => [key(g, l), l.chosen]))),
+  )
+  const replaced = groups.some((g) => g.lines.some((l) => l.planned > 0))
+  return (
+    <Modal
+      title={`Répartition auto (${count})`}
+      onClose={onCancel}
+      width={620}
+      footer={
+        <>
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Annuler
+          </button>
+          <button type="submit" form="auto-spread-form" className="btn primary" disabled={count === 0}>
+            Répartir
+          </button>
+        </>
+      }
+    >
+      <form
+        id="auto-spread-form"
+        className="modal-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSubmit(
+            groups.flatMap((g) =>
+              g.lines
+                .filter((l) => (modes[key(g, l)] ?? null) !== l.chosen)
+                .map((l) => ({ prestationId: g.prestationId, roleId: l.roleId, strategy: modes[key(g, l)] ?? null })),
+            ),
+          )
+        }}
+      >
+        <table className="t spread-lines">
+          <thead>
+            <tr>
+              <th>Rôle</th>
+              <th className="num">Charge</th>
+              <th>Mode de répartition</th>
+              <th className="num">Planifié</th>
+            </tr>
+          </thead>
+          {groups.map((g) => (
+            <tbody key={g.prestationId}>
+              <tr className="spread-group">
+                <th colSpan={4}>
+                  {g.label} <span className="muted">· {g.phase}</span>
+                </th>
+              </tr>
+              {g.lines.map((l) => {
+                const gap = Math.abs(l.planned - l.days) > 0.001
+                return (
+                  <tr key={l.roleId}>
+                    <td>
+                      <strong>{l.code}</strong>
+                    </td>
+                    <td className="num">{fmtNum(l.days)} j</td>
+                    <td>
+                      <StrategySelect
+                        chosen={modes[key(g, l)] ?? null}
+                        roleStrategy={l.roleStrategy}
+                        ariaLabel={`Mode de répartition ${g.label} ${l.code}`}
+                        onChange={(s) => setModes({ ...modes, [key(g, l)]: s })}
+                      />
+                    </td>
+                    <td className={`num${gap ? ' warn-ink' : ''}`} title={gap ? 'Différent de la ligne de charge' : undefined}>
+                      {fmtNum(l.planned)} j
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          ))}
+        </table>
+        <p className="muted small">
+          Les couples phase × rôle retouchés à la main ne sont pas concernés.
+          {replaced && ' La charge déjà planifiée des couples à refaire sera remplacée.'}
+        </p>
+      </form>
+    </Modal>
+  )
+}
+
+/**
+ * Mode de répartition d'une ligne de charge, présélectionné sur le mode du rôle
+ * (⚙ Paramètres). Choisir le mode du rôle n'enregistre pas de mode propre (null) :
+ * la ligne suit alors les changements du paramètre.
+ */
+function StrategySelect({
+  chosen,
+  roleStrategy,
+  ariaLabel,
+  disabled,
+  onChange,
+}: {
+  chosen: Strategy | null
+  roleStrategy: Strategy
+  ariaLabel: string
+  disabled?: boolean
+  onChange: (s: Strategy | null) => void
+}) {
+  const value = chosen ?? roleStrategy
+  return (
+    <select
+      className={`field boxed${value !== roleStrategy ? ' chosen' : ''}`}
+      value={value}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      title={value !== roleStrategy ? 'Différent du mode du rôle défini dans les Paramètres' : 'Mode du rôle défini dans les Paramètres'}
+      onChange={(e) => {
+        const s = e.target.value as Strategy
+        onChange(s === roleStrategy ? null : s)
+      }}
+    >
+      {STRATEGIES.map((x) => (
+        <option key={x.value} value={x.value} title={x.hint}>
+          {x.label}
+        </option>
+      ))}
+    </select>
   )
 }
