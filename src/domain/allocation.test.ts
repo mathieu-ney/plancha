@@ -78,13 +78,22 @@ describe('Répartition automatique — cas de test SPEC §4.2', () => {
     }
   })
 
-  it('T5 Au plus vite : 25 j sur 20 jours → Dev 1 à 1 j/jour, Dev 2 les 5 premiers jours', () => {
+  it('T5 Au plus vite : 25 j sur 20 jours → 2 ressources en parallèle, fin au 13e jour', () => {
     const wd = weekdays(20)
     const r = run({ strategy: 'asap', workingDays: wd }, 25)
     const m = byRank(r.cells)
     expect(r.resourceCount).toBe(2)
-    expect(wd.every((d) => m.get(1)!.get(d) === 1)).toBe(true)
-    expect([...m.get(2)!.keys()]).toEqual(wd.slice(0, 5))
+    // 12 jours à 1 j chacun, puis 1 j pour Dev 1 le 13e jour.
+    expect([...m.get(1)!.keys()]).toEqual(wd.slice(0, 13))
+    expect([...m.get(2)!.keys()]).toEqual(wd.slice(0, 12))
+    expect(sum(m.get(1)) + sum(m.get(2))).toBe(25)
+  })
+
+  it('T5b Au plus vite : 180 j sur 73 jours → 3 ressources en parallèle (60 j chacune), pas 73 + 73 + 34', () => {
+    const wd = weekdays(73)
+    const m = byRank(run({ strategy: 'asap', workingDays: wd }, 180).cells)
+    expect([1, 2, 3].map((r) => sum(m.get(r)))).toEqual([60, 60, 60])
+    expect([...m.get(3)!.keys()].pop()).toBe(wd[59])
   })
 
   it('T6 Au plus vite : 7,5 j → 1 j les 7 premiers jours, 0,5 j le 8e', () => {

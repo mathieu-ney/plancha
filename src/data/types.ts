@@ -35,7 +35,7 @@ export type Strategy = 'uniform' | 'asap' | 'availability' | 'weekly'
 
 export const STRATEGIES: { value: Strategy; label: string; hint: string }[] = [
   { value: 'uniform', label: 'Disponibilité quotidienne', hint: 'Un peu chaque jour, sur toute la phase.' },
-  { value: 'asap', label: 'Finir au plus vite', hint: 'Une ressource à la fois, à plein temps.' },
+  { value: 'asap', label: 'Finir au plus vite', hint: 'Juste assez de ressources, toutes à plein temps en même temps dès le début.' },
   { value: 'availability', label: 'Emploi du temps stable', hint: 'Présent chaque semaine de la phase, jours groupés en début de semaine.' },
   { value: 'weekly', label: 'Jours fixes pour le projet', hint: '1 à 5 jours entiers par semaine, toujours les mêmes (lundi, puis mardi…).' },
 ]

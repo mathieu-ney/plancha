@@ -108,23 +108,31 @@ function fillFromStart(out: Map<IsoDate, number>, rem: number, days: IsoDate[], 
   return true
 }
 
-/** Au plus vite : une ressource à la fois, à pleine capacité dès le début de la phase. */
+/**
+ * Au plus vite : le plus petit nombre de ressources capables de tenir la charge sur la
+ * phase, toutes à pleine capacité **en même temps** dès le début, jour après jour, pour
+ * finir le plus tôt possible.
+ */
 function placeAsap(total: number, wd: IsoDate[], capOf: (r: number, d: IsoDate) => number, max: number): Plan | null {
-  const plan: Plan = new Map()
+  let k = 0
+  for (let room = 0; room < total; ) {
+    if (++k > max) return null
+    for (const d of wd) room += Math.max(0, capOf(k, d))
+  }
+  const plan: Plan = new Map(Array.from({ length: k }, (_, i) => [i + 1, new Map<IsoDate, number>()]))
   let rem = total
-  for (let r = 1; rem > 0; r++) {
-    if (r > max) return null
-    const days = new Map<IsoDate, number>()
-    for (const d of wd) {
-      if (rem === 0) break
-      const v = Math.min(capOf(r, d), rem)
+  for (const d of wd) {
+    for (let r = 1; r <= k && rem > 0; r++) {
+      const v = Math.min(Math.max(0, capOf(r, d)), rem)
       if (v > 0) {
-        days.set(d, v)
+        plan.get(r)!.set(d, v)
         rem -= v
       }
     }
-    plan.set(r, days)
+    if (rem === 0) break
   }
+  // Une ressource sans aucun jour (charge finie avant elle) ne compte pas.
+  for (const [r, days] of plan) if (days.size === 0) plan.delete(r)
   return plan
 }
 
