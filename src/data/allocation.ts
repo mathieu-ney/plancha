@@ -361,6 +361,37 @@ async function applyPlannedCell(
   }
 }
 
+/**
+ * Crée à la main une ressource générique du rôle (rang suivant), puis y saisit une
+ * première charge : la ressource n'existe en base qu'avec de la charge. Renvoie son
+ * identifiant et le message d'imputation.
+ */
+export function addGenericResourceWithCell(
+  versionId: string,
+  roleId: string,
+  date: IsoDate,
+  days: number,
+  prestationFilter: string | null,
+): Promise<{ id: string; label: string; message: string }> {
+  return writeTx(async (tx) => {
+    const ctx = await context(tx, versionId)
+    if (days <= 0) throw new Error('Saisissez une charge pour créer la ressource.')
+    const { rows: r } = await tx.query<{ label: string; rank: number }>(
+      `select r.label, coalesce((select max(g.rank) from generic_resource g where g.project_id = $1 and g.role_id = r.id), 0) + 1 as rank
+       from role r where r.id = $2`,
+      [ctx.projectId, roleId],
+    )
+    if (!r[0]) throw new Error('Rôle introuvable.')
+    const label = `${r[0].label} ${r[0].rank}`
+    const { rows } = await tx.query<{ id: string }>(
+      `insert into generic_resource (project_id, role_id, rank, label) values ($1, $2, $3, $4) returning id`,
+      [ctx.projectId, roleId, r[0].rank, label],
+    )
+    const message = await applyPlannedCell(tx, ctx, versionId, rows[0].id, date, days, prestationFilter)
+    return { id: rows[0].id, label, message }
+  })
+}
+
 /** Jours d'absence d'une ressource générique : la répartition de son rôle est à refaire. */
 export function setGenericAbsence(resourceId: string, days: number): Promise<void> {
   return writeTx(async (tx) => {

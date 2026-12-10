@@ -233,7 +233,12 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
             .filter((m) => model.personPresta.has(`${m.person.id}|${p.id}`) || roleIds.has(m.role_id))
             .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || name(a).localeCompare(name(b))),
           generics: staffing.resources
-            .filter((g) => (model.remainingByPresta.get(`${g.id}|${p.id}`) ?? 0) > 0.001)
+            // À l'échelle Jour : seulement ce qui reste à pourvoir dans les semaines affichées.
+            .filter((g) =>
+              scale === 'day'
+                ? days.some((d) => remainingOn(g.id, d, p.id) > 0.001)
+                : (model.remainingByPresta.get(`${g.id}|${p.id}`) ?? 0) > 0.001,
+            )
             .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || a.rank - b.rank),
         }
       }),

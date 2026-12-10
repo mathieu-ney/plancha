@@ -1,5 +1,6 @@
 import { Fragment, useMemo, useState, type MouseEvent } from 'react'
 import {
+  addGenericResourceWithCell,
   pastePlannedCells,
   resetPhaseRole,
   restorePlannedCells,
@@ -60,6 +61,14 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  // Ressources ajoutées à la main dans un groupe (rôle ou prestation) : existantes, ou
+  // nouvelles (`new:rôle:n`), créées en base seulement à la première charge saisie.
+  const [extra, setExtra] = useState<Map<string, string[]>>(new Map())
+  const addExtra = (group: string, id: string) =>
+    setExtra((m) => new Map(m).set(group, [...(m.get(group) ?? []).filter((x) => x !== id), id]))
+  const dropExtra = (id: string) =>
+    setExtra((m) => new Map([...m].map(([g, ids]) => [g, ids.filter((x) => x !== id)])))
+  const [newSeq, setNewSeq] = useState(0)
   const toggleRole = (id: string) =>
     setCollapsed((c) => {
       const n = new Set(c)
@@ -153,6 +162,27 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     cal.resources.filter(
       (r) => r.role_id === roleId && cal.loads.some((l) => l.generic_resource_id === r.id && (!filter || l.prestation_id === filter)),
     )
+  /** Ressource d'un identifiant : existante, ou nouvelle (rang suivant ceux du rôle). */
+  const pendingIds = [...new Set([...extra.values()].flat().filter((x) => x.startsWith('new:')))]
+  const resourceOf = (id: string): GenericResource | undefined => {
+    if (!id.startsWith('new:')) return resById.get(id)
+    const roleId = id.split(':')[1]
+    const role = settings.roles.find((r) => r.role.id === roleId)?.role
+    if (!role) return undefined
+    const max = cal.resources.filter((r) => r.role_id === roleId).reduce((m, r) => Math.max(m, r.rank), 0)
+    const rank = max + pendingIds.filter((x) => x.split(':')[1] === roleId).indexOf(id) + 1
+    return { id, role_id: roleId, rank, label: `${role.label} ${rank}`, absence_days: 0 }
+  }
+  /** Ajoute au groupe les ressources ajoutées à la main qui n'y figurent pas déjà. */
+  const withExtra = (group: string, list: GenericResource[]) => [
+    ...list,
+    ...(extra.get(group) ?? [])
+      .filter((id) => !list.some((r) => r.id === id))
+      .map(resourceOf)
+      .filter((r): r is GenericResource => !!r),
+  ]
+  const roleResources = (roleId: string) => withExtra(roleId, visibleResources(roleId))
+  const shownDays = new Set(days)
 
   const roles = settings.roles.filter(
     (r) => [...pairs.lines.keys()].some((k) => k.endsWith(`|${r.role.id}`)) || visibleResources(r.role.id).length > 0,
@@ -169,9 +199,18 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         presta: p,
         phase: ph,
         days: [...content.lines].filter(([k]) => k.startsWith(`${p.id}|`)).reduce((t, [, d]) => t + d, 0),
-        resources: cal.resources
-          .filter((r) => cal.loads.some((l) => l.generic_resource_id === r.id && l.prestation_id === p.id))
-          .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || a.rank - b.rank),
+        // Seulement les ressources chargées sur la prestation dans les semaines affichées.
+        resources: withExtra(
+          p.id,
+          cal.resources
+            .filter((r) =>
+              cal.loads.some((l) => l.generic_resource_id === r.id && l.prestation_id === p.id && shownDays.has(l.date)),
+            )
+            .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || a.rank - b.rank),
+        ),
+        roleIds: settings.roles
+          .map((r) => r.role.id)
+          .filter((roleId) => (content.lines.get(`${p.id}|${roleId}`) ?? 0) > 0),
       })),
   )
 
@@ -182,6 +221,17 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     const v = raw.trim() === '' ? 0 : parseNum(raw)
     if (!Number.isFinite(v) || v < 0 || v > 1 || v * 4 !== Math.trunc(v * 4)) {
       showToast('Charge au pas de 0,25 j, entre 0 et 1.', 'error')
+      return
+    }
+    if (res.id.startsWith('new:')) {
+      if (v === 0) return
+      try {
+        const r = await addGenericResourceWithCell(version.id, res.role_id, date, v, scope ?? (filter || null))
+        setExtra((m) => new Map([...m].map(([g, ids]) => [g, ids.map((x) => (x === res.id ? r.id : x))])))
+        showToast(`${r.label} créée · ${fmtShort(date)} : ${r.message}`)
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : String(e), 'error')
+      }
       return
     }
     try {
@@ -212,7 +262,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const rowKeys: string[] = []
   if (grouping === 'role') {
     for (const { role } of roles) {
-      if (!collapsed.has(role.id)) for (const r of visibleResources(role.id)) rowKeys.push(`g:${r.id}`)
+      if (!collapsed.has(role.id)) for (const r of roleResources(role.id)) rowKeys.push(`g:${r.id}`)
     }
   } else {
     for (const g of prestaGroups) {
@@ -242,7 +292,8 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     },
     targetOf: (row) => {
       const r = parseRowKey(row)
-      return r.kind === 'g' && editable ? (r.scope ? `${r.id}@${r.scope}` : r.id) : null
+      // Une nouvelle ressource se charge par saisie (elle est créée à ce moment-là), pas par collage.
+      return r.kind === 'g' && editable && !r.id.startsWith('new:') ? (r.scope ? `${r.id}@${r.scope}` : r.id) : null
     },
     labelOf: resLabel,
     paste: (list, dryRun) => {
@@ -315,8 +366,16 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           <span className="res-label">
             {scope && <span className="role-tag">{roleById.get(res.role_id)?.code}</span>}
             {res.label}
+            {res.id.startsWith('new:') && <span className="chip accent">nouvelle</span>}
           </span>
-          {editable ? (
+          {res.id.startsWith('new:') ? (
+            <span className="absence muted" title="Saisissez une charge pour la créer ; sans charge, elle disparaît">
+              à charger
+              <button type="button" className="btn ghost small" title="Retirer" onClick={() => dropExtra(res.id)}>
+                ✕
+              </button>
+            </span>
+          ) : editable ? (
             <span className="absence" title="Jours d'absence de la ressource générique, répartis sur la période du projet">
               abs.
               <Field
@@ -453,7 +512,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           <tbody>
             {grouping === 'role' && roles.map(({ role, strategy }) => {
               const folded = collapsed.has(role.id)
-              const resources = folded ? [] : visibleResources(role.id)
+              const resources = folded ? [] : roleResources(role.id)
               const rolePhases = phases.filter((ph) => pairs.lines.has(`${ph.id}|${role.id}`))
               return (
                 <Fragment key={role.id}>
@@ -516,7 +575,19 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                     {weekCells(role.id)}
                   </tr>
                   {resources.map((res) => renderResource(res, null))}
-                  {resources.length === 0 && (
+                  {!folded && editable && (
+                    <AddResourceRow
+                      empty={false}
+                      cols={days.length}
+                      choices={[{ roleId: role.id, label: role.label, existing: [] }]}
+                      onAdd={(id) => addExtra(role.id, id)}
+                      newId={(roleId) => {
+                        setNewSeq((n) => n + 1)
+                        return `new:${roleId}:${newSeq}`
+                      }}
+                    />
+                  )}
+                  {resources.length === 0 && !editable && (
                     <tr className="res-row">
                       <th className="sticky muted">Aucune ressource générique</th>
                       <td colSpan={days.length} className="muted">
@@ -589,7 +660,23 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                       {weekCells(g.presta.id)}
                     </tr>
                     {!folded && g.resources.map((res) => renderResource(res, g.presta.id))}
-                    {!folded && g.resources.length === 0 && (
+                    {!folded && editable && (
+                      <AddResourceRow
+                        empty={g.resources.length === 0}
+                        cols={days.length}
+                        choices={g.roleIds.map((roleId) => ({
+                          roleId,
+                          label: roleById.get(roleId)?.label ?? '?',
+                          existing: cal.resources.filter((r) => r.role_id === roleId && !g.resources.some((x) => x.id === r.id)),
+                        }))}
+                        onAdd={(id) => addExtra(g.presta.id, id)}
+                        newId={(roleId) => {
+                          setNewSeq((n) => n + 1)
+                          return `new:${roleId}:${newSeq}`
+                        }}
+                      />
+                    )}
+                    {!folded && g.resources.length === 0 && !editable && (
                       <tr className="res-row">
                         <th className="sticky muted">Aucune ressource générique</th>
                         <td colSpan={days.length} className="muted">
@@ -773,5 +860,61 @@ function SpreadStatus({
         </>
       )}
     />
+  )
+}
+
+/**
+ * Dernière ligne d'un groupe : ajoute une ressource générique, existante (pour la
+ * charger dans ces semaines) ou nouvelle (créée à la première charge saisie).
+ */
+function AddResourceRow({
+  empty,
+  cols,
+  choices,
+  onAdd,
+  newId,
+}: {
+  empty: boolean
+  cols: number
+  choices: { roleId: string; label: string; existing: GenericResource[] }[]
+  onAdd: (id: string) => void
+  newId: (roleId: string) => string
+}) {
+  if (choices.length === 0) return null
+  const single = choices.length === 1 && choices[0].existing.length === 0
+  return (
+    <tr className="res-row add-row">
+      <th className="sticky">
+        {single ? (
+          <button type="button" className="btn ghost small" onClick={() => onAdd(newId(choices[0].roleId))}>
+            + {choices[0].label}
+          </button>
+        ) : (
+          <select
+            className="field small"
+            value=""
+            aria-label="Ajouter une ressource générique"
+            onChange={(e) => {
+              const v = e.target.value
+              if (v) onAdd(v.startsWith('role:') ? newId(v.slice(5)) : v)
+            }}
+          >
+            <option value="">+ Ressource…</option>
+            {choices.map((c) => (
+              <optgroup key={c.roleId} label={c.label}>
+                {c.existing.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+                <option value={`role:${c.roleId}`}>Nouvelle ressource ({c.label})</option>
+              </optgroup>
+            ))}
+          </select>
+        )}
+        {empty && <span className="muted"> Aucune ressource chargée dans ces semaines</span>}
+      </th>
+      <td colSpan={cols} />
+    </tr>
   )
 }
