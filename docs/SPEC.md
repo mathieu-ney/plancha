@@ -53,7 +53,7 @@ Remplacer le Google Sheet « Suivi Temps BDN » (et les outils Runn / Novus qui 
 | **Phase** | projet, ordre, nom, date de début, date de fin | Ex. pré-lancement, conception, réalisation, recette, garantie. Nombre libre. |
 | **Sprint** | projet, numéro, date de début, date de fin | Générés depuis la date de début du **Sprint 1** et une durée (en semaines), puis modifiables un par un. **Pas de Sprint 0** : avant le Sprint 1, seules les phases s'appliquent. |
 | **Date clé** | projet, date, libellé | Jalons (kick-off, MEP…) affichés dans les calendriers. |
-| **Rôle du projet** | projet, rôle, stratégie de répartition | Les rôles du référentiel utilisés par le projet. Stratégie : Uniforme / Finir au plus vite / Privilégier la disponibilité / Emploi du temps hebdo stable (cf. 4.2) ; c'est la stratégie **par défaut** des lignes de charge du rôle, chacune pouvant avoir la sienne (3.4). |
+| **Rôle du projet** | projet, rôle, stratégie de répartition | Les rôles du référentiel utilisés par le projet. Stratégie : Disponibilité quotidienne / Finir au plus vite / Emploi du temps stable / Jours fixes pour le projet (cf. 4.2) ; c'est la stratégie **par défaut** des lignes de charge du rôle, chacune pouvant avoir la sienne (3.4). |
 | **CJM** | rôle du projet, montant (€), date d'effet | Coût journalier moyen du rôle sur ce projet, historisé. Le CJM applicable à un jour est celui dont la date d'effet est la plus récente ≤ ce jour. |
 | **Membre** | projet, personne, rôle | Une personne a **un rôle par projet**. |
 
@@ -123,10 +123,10 @@ Déclenchée depuis l'écran **Plan de charge**, sur une version modifiable (3.4
 
 | Stratégie | Intention | Règle de placement |
 |---|---|---|
-| **Uniforme** | Lisser la charge sur toute la phase. | Chaque ressource reçoit D / k (arrondi à l'inférieur au 0,25 j, reliquat à la ressource de plus petit rang), réparti sur **tous ses jours disponibles**, arrondi à l'inférieur au 0,25 j ; le reliquat est placé par 0,25 j sur les **premiers jours** de la phase. |
+| **Disponibilité quotidienne** | Un peu chaque jour, sur toute la phase. | Chaque ressource reçoit D / k (arrondi à l'inférieur au 0,25 j, reliquat à la ressource de plus petit rang), réparti sur **tous ses jours disponibles**, arrondi à l'inférieur au 0,25 j ; le reliquat est placé par 0,25 j sur les **premiers jours** de la phase. |
 | **Finir au plus vite** | Limiter la durée de staffing. | **Une ressource à la fois** : Dev 1 à 1 j/jour dès le premier jour disponible de la phase jusqu'à saturation (ou épuisement de D), puis Dev 2 à 1 j/jour dès le début de la phase pour le reste, etc. Le dernier jour peut porter une fraction (ex. 0,5 j). |
-| **Privilégier la disponibilité** | Être présent **chaque semaine** de la phase. | Chaque ressource reçoit D / k. Quota hebdomadaire = part / nombre de semaines de la phase (ayant au moins un jour disponible), arrondi à l'inférieur au 0,25 j ; le reliquat est ajouté par 0,25 j aux premières semaines. Dans chaque semaine, le quota est **groupé** sur les premiers jours disponibles (ex. 0,5 j le lundi ; 1,5 j = 1 j lundi + 0,5 j mardi) ; les autres jours restent vides. |
-| **Emploi du temps hebdo stable** | Un rythme régulier, facile à staffer. | Rythmes possibles : **5 j** (plein temps, lun → ven), **4 j** (lun → jeu), **3 j** (lun → mer), **2,5 j** (mi-temps : lun, mar, mer matin), **2 j** (lun, mar), **1 j** (lun). Le rythme est **calculé** : le plus petit rythme ≥ part / nombre de semaines. Il est appliqué chaque semaine dès le début de la phase jusqu'à épuisement de la part ; la dernière semaine absorbe l'arrondi (semaine incomplète). Un jour du rythme férié ou absent est **rattrapé dans la même semaine**, sur le premier jour disponible suivant hors rythme (ex. rythme 3 j avec lundi férié → mar, mer, jeu). Si la semaine n'a plus de jour disponible, la charge est reportée à la fin. |
+| **Emploi du temps stable** | Être présent **chaque semaine** de la phase. | Chaque ressource reçoit D / k. Quota hebdomadaire = part / nombre de semaines de la phase (ayant au moins un jour disponible), arrondi à l'inférieur au 0,25 j ; le reliquat est ajouté par 0,25 j aux premières semaines. Dans chaque semaine, le quota est **groupé** sur les premiers jours disponibles (ex. 0,5 j le lundi ; 1,5 j = 1 j lundi + 0,5 j mardi) ; les autres jours restent vides. |
+| **Jours fixes pour le projet** | Toujours les mêmes jours de la semaine, facile à staffer. | Rythmes possibles : **1 j** (lun), **2 j** (lun, mar), **3 j** (lun → mer), **4 j** (lun → jeu), **5 j** (lun → ven) ; jours **entiers** uniquement (pas de demi-journée de rythme). Le rythme est **calculé** : le plus petit nombre de jours ≥ part / nombre de semaines. Il est appliqué chaque semaine dès le début de la phase jusqu'à épuisement de la part ; seul le dernier jour peut être partiel (reliquat au 0,25 j). Un jour du rythme férié ou absent **n'est pas déplacé** sur un autre jour de la semaine : la charge **glisse sur les semaines suivantes**, aux mêmes jours. Si la phase ne suffit pas, le rythme supérieur est pris ; au-delà de 5 j, une ressource de plus. |
 
 Le bouton **Réinitialiser** de l'écran Plan de charge efface la charge planifiée du couple phase × rôle de la version en brouillon, pour permettre une saisie manuelle. **Répartir** et **Réinitialiser** n'existent pas dans l'écran Staffing.
 
@@ -143,18 +143,20 @@ Les charges planifiées peuvent être retouchées jour par jour dans le calendri
 
 | # | Stratégie | Données | Résultat attendu |
 |---|---|---|---|
-| T1 | Uniforme | 25 j de Dev, phase de 20 jours ouvrés, sans absence | 2 ressources. Dev 1 : 12,5 j ; Dev 2 : 12,5 j. Chacune 0,5 j/jour sur 20 jours, plus 0,25 j sur ses 10 premiers jours. Total = 25 j. |
-| T2 | Uniforme | 10 j de CP, phase de 23 jours ouvrés | 1 ressource. 0,25 j/jour = 5,75 j ; reliquat 4,25 j = 17 × 0,25 j ajoutés sur les 17 premiers jours (0,5 j/jour). Total = 10 j. |
-| T3 | Uniforme | 18 j de LT, phase de 20 jours ouvrés, LT 1 avec 4 j d'absence sur la phase | 16 jours disponibles < 18 j → 2 ressources : 9 j chacune. |
+| T1 | Disponibilité quotidienne | 25 j de Dev, phase de 20 jours ouvrés, sans absence | 2 ressources. Dev 1 : 12,5 j ; Dev 2 : 12,5 j. Chacune 0,5 j/jour sur 20 jours, plus 0,25 j sur ses 10 premiers jours. Total = 25 j. |
+| T2 | Disponibilité quotidienne | 10 j de CP, phase de 23 jours ouvrés | 1 ressource. 0,25 j/jour = 5,75 j ; reliquat 4,25 j = 17 × 0,25 j ajoutés sur les 17 premiers jours (0,5 j/jour). Total = 10 j. |
+| T3 | Disponibilité quotidienne | 18 j de LT, phase de 20 jours ouvrés, LT 1 avec 4 j d'absence sur la phase | 16 jours disponibles < 18 j → 2 ressources : 9 j chacune. |
 | T4 | Toutes | Phase sans aucun jour ouvré | Répartition impossible : message d'erreur, rien n'est écrit. |
 | T5 | Au plus vite | 25 j de Dev, phase de 20 jours ouvrés | Dev 1 : 1 j/jour les 20 jours (20 j). Dev 2 : 1 j/jour les 5 premiers jours (5 j). |
 | T6 | Au plus vite | 7,5 j de LT, phase de 20 jours ouvrés | LT 1 : 1 j/jour les 7 premiers jours, 0,5 j le 8e jour. |
-| T7 | Disponibilité | 10 j de CP, phase de 20 semaines | 1 ressource. 0,5 j le premier jour disponible de chaque semaine (en général le lundi). |
-| T8 | Disponibilité | 23 j de CP, phase de 10 semaines | Quota 2,25 j/semaine, reliquat 0,5 j → semaines 1 et 2 : 2,5 j ; semaines 3 à 10 : 2,25 j. Semaine à 2,25 j = 1 j lun + 1 j mar + 0,25 j mer. |
-| T9 | Hebdo stable | 30 j de Dev, phase de 10 semaines | Besoin 3 j/semaine → rythme 3 j : lun → mer pendant 10 semaines. |
-| T10 | Hebdo stable | 26 j de Dev, phase de 10 semaines | Besoin 2,6 j/semaine → rythme 3 j : 8 semaines à 3 j (24 j), semaine 9 à 2 j, semaine 10 vide. |
-| T11 | Hebdo stable | 60 j de Dev, phase de 10 semaines | Besoin 6 j/semaine > 5 j → 2 ressources de 30 j chacune, rythme 3 j. |
-| T12 | Hebdo stable | 30 j de Dev, phase de 10 semaines, lundi de Pâques férié en semaine 4 | Rythme 3 j. Semaine 4 : mar, mer, jeu. Autres semaines : lun → mer. Total = 30 j, fin inchangée. |
+| T7 | Emploi du temps stable | 10 j de CP, phase de 20 semaines | 1 ressource. 0,5 j le premier jour disponible de chaque semaine (en général le lundi). |
+| T8 | Emploi du temps stable | 23 j de CP, phase de 10 semaines | Quota 2,25 j/semaine, reliquat 0,5 j → semaines 1 et 2 : 2,5 j ; semaines 3 à 10 : 2,25 j. Semaine à 2,25 j = 1 j lun + 1 j mar + 0,25 j mer. |
+| T9 | Jours fixes | 30 j de Dev, phase de 10 semaines | Besoin 3 j/semaine → rythme 3 j : lun → mer pendant 10 semaines. |
+| T10 | Jours fixes | 26 j de Dev, phase de 10 semaines | Besoin 2,6 j/semaine → rythme 3 j : 8 semaines à 3 j (24 j), semaine 9 à 2 j, semaine 10 vide. |
+| T11 | Jours fixes | 60 j de Dev, phase de 10 semaines | Besoin 6 j/semaine > 5 j → 2 ressources de 30 j chacune, rythme 3 j. |
+| T12 | Jours fixes | 26 j de Dev, phase de 10 semaines, lundi de Pâques férié en semaine 4 | Rythme 3 j. Semaine 4 : mar, mer seulement (pas de rattrapage le jeudi) ; la charge glisse : 8 semaines à 3 j + semaine 4 à 2 j, fin en semaine 9. |
+| T12b | Jours fixes | 30 j de Dev, phase de 10 semaines, lundi de Pâques férié | Rythme 3 j insuffisant (29 j de place) → rythme 4 j (lun → jeu), 1 ressource. |
+| T12c | Jours fixes | 25 j de Dev, phase de 10 semaines | Besoin 2,5 j/semaine → rythme 3 j (pas de 2,5 j) : 8 semaines à 3 j, semaine 9 : 1 j le lundi. |
 
 ### 4.3 Comparaisons
 

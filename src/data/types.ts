@@ -34,10 +34,10 @@ export type KeyDate = { id: string; project_id: string; date: IsoDate; label: st
 export type Strategy = 'uniform' | 'asap' | 'availability' | 'weekly'
 
 export const STRATEGIES: { value: Strategy; label: string; hint: string }[] = [
-  { value: 'uniform', label: 'Uniforme', hint: 'Lisser la charge sur toute la phase.' },
+  { value: 'uniform', label: 'Disponibilité quotidienne', hint: 'Un peu chaque jour, sur toute la phase.' },
   { value: 'asap', label: 'Finir au plus vite', hint: 'Une ressource à la fois, à plein temps.' },
-  { value: 'availability', label: 'Privilégier la disponibilité', hint: 'Présent chaque semaine de la phase.' },
-  { value: 'weekly', label: 'Emploi du temps hebdo stable', hint: 'Rythme régulier : 5 / 4 / 3 / 2,5 / 2 / 1 j.' },
+  { value: 'availability', label: 'Emploi du temps stable', hint: 'Présent chaque semaine de la phase, jours groupés en début de semaine.' },
+  { value: 'weekly', label: 'Jours fixes pour le projet', hint: '1 à 5 jours entiers par semaine, toujours les mêmes (lundi, puis mardi…).' },
 ]
 
 export type Cjm = { id: string; amount: number; effective_date: IsoDate }

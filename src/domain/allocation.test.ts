@@ -113,21 +113,21 @@ describe('Répartition automatique — cas de test SPEC §4.2', () => {
     expect([days.get(wd[10]), days.get(wd[11]), days.get(wd[12]), days.get(wd[13])]).toEqual([1, 1, 0.25, undefined])
   })
 
-  it('T9 Hebdo stable : 30 j sur 10 semaines → lun → mer chaque semaine', () => {
+  it('T9 Jours fixes : 30 j sur 10 semaines → lun → mer chaque semaine', () => {
     const wd = weekdays(50)
     const days = byRank(run({ strategy: 'weekly', workingDays: wd }, 30).cells).get(1)!
     expect(perWeek(days)).toEqual(Array(10).fill(3))
     for (const d of days.keys()) expect(isoDow(d)).toBeLessThanOrEqual(3)
   })
 
-  it('T10 Hebdo stable : 26 j sur 10 semaines → 8 × 3 j, puis 2 j, puis semaine vide', () => {
+  it('T10 Jours fixes : 26 j sur 10 semaines → 8 × 3 j, puis 2 j, puis semaine vide', () => {
     const wd = weekdays(50)
     const days = byRank(run({ strategy: 'weekly', workingDays: wd }, 26).cells).get(1)!
     expect(perWeek(days)).toEqual([3, 3, 3, 3, 3, 3, 3, 3, 2])
     expect(total([...days].map(([date, d]) => ({ rank: 1, date, prestationId: 'P', days: d })))).toBe(26)
   })
 
-  it('T11 Hebdo stable : 60 j sur 10 semaines → 2 ressources de 30 j au rythme 3 j', () => {
+  it('T11 Jours fixes : 60 j sur 10 semaines → 2 ressources de 30 j au rythme 3 j', () => {
     const wd = weekdays(50)
     const r = run({ strategy: 'weekly', workingDays: wd }, 60)
     expect(r.resourceCount).toBe(2)
@@ -136,17 +136,29 @@ describe('Répartition automatique — cas de test SPEC §4.2', () => {
     expect(perWeek(m.get(2)!)).toEqual(Array(10).fill(3))
   })
 
-  it('T12 Hebdo stable : lundi de Pâques férié en semaine 4 → mar, mer, jeu', () => {
+  it('T12 Jours fixes : lundi de Pâques férié en semaine 4 → pas de rattrapage le jeudi, la charge glisse', () => {
     // 10 semaines à partir du lundi 16/03/2026 ; lundi de Pâques = 06/04/2026 (semaine 4).
     const wd = weekdays(50, '2026-03-16').filter((d) => d !== '2026-04-06')
-    const days = byRank(run({ strategy: 'weekly', workingDays: wd }, 30).cells).get(1)!
-    expect(perWeek(days)).toEqual(Array(10).fill(3))
-    expect([...days.keys()].filter((d) => mondayOf(d) === '2026-04-06').sort()).toEqual([
-      '2026-04-07',
-      '2026-04-08',
-      '2026-04-09',
-    ])
-    expect([...days.keys()].sort().pop()).toBe('2026-05-20') // fin inchangée : mercredi de la semaine 10
+    const days = byRank(run({ strategy: 'weekly', workingDays: wd }, 26).cells).get(1)!
+    expect([...days.keys()].filter((d) => mondayOf(d) === '2026-04-06').sort()).toEqual(['2026-04-07', '2026-04-08'])
+    expect(perWeek(days)).toEqual([3, 3, 3, 2, 3, 3, 3, 3, 3])
+    for (const d of days.keys()) expect(isoDow(d)).toBeLessThanOrEqual(3)
+  })
+
+  it('T12b Jours fixes : 30 j sur 10 semaines dont un lundi férié → rythme 3 j insuffisant, rythme 4 j', () => {
+    const wd = weekdays(50, '2026-03-16').filter((d) => d !== '2026-04-06')
+    const r = run({ strategy: 'weekly', workingDays: wd }, 30)
+    expect(r.resourceCount).toBe(1)
+    const days = byRank(r.cells).get(1)!
+    for (const d of days.keys()) expect(isoDow(d)).toBeLessThanOrEqual(4)
+    expect(sum(days)).toBe(30)
+  })
+
+  it('T12c Jours fixes : 25 j sur 10 semaines → jours entiers uniquement (pas de 2,5 j), lun → mer', () => {
+    const wd = weekdays(50)
+    const days = byRank(run({ strategy: 'weekly', workingDays: wd }, 25).cells).get(1)!
+    expect(perWeek(days)).toEqual([3, 3, 3, 3, 3, 3, 3, 3, 1])
+    for (const v of days.values()) expect(v).toBe(1)
   })
 })
 

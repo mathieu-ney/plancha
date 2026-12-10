@@ -20,7 +20,6 @@ import {
   saveVersion,
   setLoadLine,
   setPrestationBudget,
-  setVersionLabel,
   updateExtraCost,
   savePrestation,
   type PrestationEdits,
@@ -209,7 +208,7 @@ function VersionBar({
 }) {
   const draft = versions.find((v) => v.status === 'draft')
   const hasSaved = versions.some((v) => v.status === 'saved')
-  const [label, setLabel] = useState('')
+  const [saving, setSaving] = useState(false)
 
   const create = async () => {
     const p = createDraftVersion(projectId)
@@ -218,17 +217,9 @@ function VersionBar({
       onSelect({ ...versions[0], id, status: 'draft', edit_state: 'draft' })
     }
   }
-  const save = async () => {
+  const save = async (lbl: string) => {
     if (!draft) return
-    const lbl = label || draft.label
-    if (
-      !(await confirmAction(
-        `Enregistrer la V${draft.number}${lbl ? ` « ${lbl} »` : ''} ? Elle deviendra la version de référence ; elle restera modifiable tant qu'aucun staffing ni réalisé n'est saisi.`,
-        { title: 'Enregistrer la version', confirmLabel: 'Enregistrer' },
-      ))
-    )
-      return
-    if (await act(saveVersion(draft.id, lbl), `V${draft.number} enregistrée : c'est la nouvelle référence.`)) setLabel('')
+    if (await act(saveVersion(draft.id, lbl.trim()), `V${draft.number} enregistrée : c'est la nouvelle référence.`)) setSaving(false)
   }
   const discard = async () => {
     if (
@@ -276,22 +267,22 @@ function VersionBar({
         )}
         {draft && selected?.id === draft.id && (
           <>
-            <input
-              className="field boxed"
-              style={{ width: 260 }}
-              placeholder="Libellé (ex. Après COPIL du 25/06)"
-              value={label || draft.label}
-              onChange={(e) => setLabel(e.target.value)}
-              onBlur={() => label && act(setVersionLabel(draft.id, label))}
-            />
             {hasSaved && (
               <button type="button" className="btn ghost" onClick={discard}>
                 Abandonner
               </button>
             )}
-            <button type="button" className="btn primary" onClick={save}>
+            <button type="button" className="btn primary" onClick={() => setSaving(true)}>
               Enregistrer la version
             </button>
+            {saving && (
+              <SaveVersionModal
+                number={draft.number}
+                initial={draft.label}
+                onCancel={() => setSaving(false)}
+                onSubmit={save}
+              />
+            )}
           </>
         )}
         {draft && selected?.id !== draft.id && (
@@ -328,7 +319,7 @@ function VersionBar({
           </>
         ) : (
           <>
-            <span className="chip accent">Brouillon</span>
+            <span className="muted">Non enregistré</span>
             <Hint
               title="Brouillon"
               rules={[
@@ -1236,5 +1227,58 @@ function AllocationChips({
         <span className="chip warn" title="Répartition à faire ou à refaire dans le Calendrier">↻ {[...stale, ...todo].join(', ')}</span>
       )}
     </>
+  )
+}
+
+/** Confirmation de « Enregistrer la version », avec son libellé. */
+function SaveVersionModal({
+  number,
+  initial,
+  onCancel,
+  onSubmit,
+}: {
+  number: number
+  initial: string
+  onCancel: () => void
+  onSubmit: (label: string) => void
+}) {
+  const [label, setLabel] = useState(initial)
+  return (
+    <Modal
+      title={`Enregistrer la V${number}`}
+      onClose={onCancel}
+      footer={
+        <>
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Annuler
+          </button>
+          <button type="submit" form="save-version-form" className="btn primary">
+            Enregistrer
+          </button>
+        </>
+      }
+    >
+      <form
+        id="save-version-form"
+        className="modal-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSubmit(label)
+        }}
+      >
+        <label>
+          Libellé
+          <input
+            className="field boxed"
+            placeholder="Ex. Après COPIL du 25/06"
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+          />
+        </label>
+        <p className="muted small">
+          Elle deviendra la version de référence ; elle restera modifiable tant qu'aucun staffing ni réalisé n'est saisi.
+        </p>
+      </form>
+    </Modal>
   )
 }

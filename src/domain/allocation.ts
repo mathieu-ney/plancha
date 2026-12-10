@@ -30,16 +30,6 @@ type Plan = Map<number, Map<IsoDate, number>> // rang → date → quarts
 
 const Q = (days: number) => Math.round(days * 4)
 
-/** Rythmes hebdomadaires possibles (quarts par jour, lundi → vendredi). */
-const RHYTHMS: number[][] = [
-  [4, 0, 0, 0, 0], // 1 j : lun
-  [4, 4, 0, 0, 0], // 2 j : lun, mar
-  [4, 4, 2, 0, 0], // 2,5 j : lun, mar, mer matin
-  [4, 4, 4, 0, 0], // 3 j : lun → mer
-  [4, 4, 4, 4, 0], // 4 j : lun → jeu
-  [4, 4, 4, 4, 4], // 5 j : lun → ven
-]
-const rhythmTotal = (r: number[]) => r.reduce((a, b) => a + b, 0)
 
 export function allocate(input: AllocInput): AllocResult {
   const total = input.lines.reduce((s, l) => s + Q(l.days), 0)
@@ -170,59 +160,33 @@ function placeAvailability(share: number, wd: IsoDate[], cap: (d: IsoDate) => nu
 }
 
 /**
- * Emploi du temps hebdo stable : plus petit rythme ≥ part / semaines, appliqué
- * chaque semaine dès le début de la phase ; un jour du rythme férié ou absent est
- * rattrapé dans la même semaine sur un jour libre hors rythme ; sinon reporté à la fin.
+ * Jours fixes pour le projet : 1 à 5 jours entiers par semaine, toujours les mêmes
+ * (lundi, puis mardi…). Rythme = plus petit nombre de jours ≥ part / semaines, appliqué
+ * dès le début de la phase. Un jour du rythme férié ou absent n'est pas déplacé sur un
+ * autre jour de la semaine : la charge glisse sur les semaines suivantes. Si la phase
+ * ne suffit pas, rythme supérieur ; au-delà de 5 j, une ressource de plus.
  */
 function placeWeekly(share: number, wd: IsoDate[], cap: (d: IsoDate) => number): Map<IsoDate, number> | null {
-  const out = new Map<IsoDate, number>()
-  if (share === 0) return out
+  if (share === 0) return new Map()
   const working = new Set(wd)
   const mondays = [...new Set(wd.map(mondayOf))]
-  const need = share / mondays.length
-  const rhythm = RHYTHMS.find((r) => rhythmTotal(r) >= need)
-  if (!rhythm) return null // plus de 5 j/semaine : une ressource de plus
-
-  const free = (d: IsoDate) => (working.has(d) ? cap(d) - (out.get(d) ?? 0) : 0)
-  const put = (d: IsoDate, v: number) => out.set(d, (out.get(d) ?? 0) + v)
-  let rem = share
-
-  for (const monday of mondays) {
-    if (rem === 0) break
-    let target = Math.min(rhythmTotal(rhythm), rem)
-    let missed = 0
-    const week = [0, 1, 2, 3, 4].map((i) => addDays(monday, i))
-    week.forEach((d, i) => {
-      const a = Math.min(rhythm[i], target)
-      if (a === 0) return
-      target -= a
-      const v = Math.min(a, free(d))
-      if (v > 0) put(d, v)
-      rem -= v
-      missed += a - v
-    })
-    // Rattrapage dans la semaine : d'abord les jours hors rythme, puis les jours du rythme non pleins.
-    const order = [...week.filter((_, i) => rhythm[i] === 0), ...week.filter((_, i) => rhythm[i] > 0)]
-    for (const d of order) {
-      if (missed === 0) break
-      const v = Math.min(missed, free(d))
-      if (v > 0) {
-        put(d, v)
-        rem -= v
-        missed -= v
+  const first = Math.max(1, Math.ceil(share / 4 / mondays.length))
+  for (let n = first; n <= 5; n++) {
+    const out = new Map<IsoDate, number>()
+    let rem = share
+    for (const monday of mondays) {
+      for (let i = 0; i < n && rem > 0; i++) {
+        const d = addDays(monday, i)
+        const v = working.has(d) ? Math.min(cap(d), rem) : 0
+        if (v > 0) {
+          out.set(d, v)
+          rem -= v
+        }
       }
+      if (rem === 0) return out
     }
   }
-  // Reliquat (semaines sans jour libre, ou fin de phase atteinte) : reporté à la fin de la phase.
-  let left = rem
-  for (let i = wd.length - 1; i >= 0 && left > 0; i--) {
-    const v = Math.min(left, free(wd[i]))
-    if (v > 0) {
-      put(wd[i], v)
-      left -= v
-    }
-  }
-  return left === 0 ? out : null
+  return null
 }
 
 /**
