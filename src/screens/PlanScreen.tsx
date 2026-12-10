@@ -12,7 +12,11 @@ import {
   listVersions,
   movePrestation,
   removeExtraCostFromVersion,
-  removePrestationFromVersion,
+  deletePrestation,
+  stopPrestation,
+  getPrestationUsage,
+  canDeletePrestation,
+  type PrestationUsage,
   saveVersion,
   setLoadLine,
   setPrestationBudget,
@@ -37,6 +41,9 @@ import { useQuery } from '../ui/hooks'
 import { Modal } from '../ui/modal'
 
 const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)
+/** Rien sur la prestation dans la version : ni budget, ni charge, ni coût hors équipe. */
+const isEmpty = (row: PrestationRow | undefined) =>
+  !row || (row.figures.budget === 0 && row.figures.days === 0 && row.extraCosts.every((e) => e.amount === 0))
 const fmtPct = (r: number | null) => (r === null ? '—' : `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(r * 100)} %`)
 
 const validDays = (v: string) => {
@@ -214,12 +221,24 @@ function VersionBar({
   const save = async () => {
     if (!draft) return
     const lbl = label || draft.label
-    if (!confirmAction(`Enregistrer la V${draft.number}${lbl ? ` « ${lbl} »` : ''} ? Elle deviendra la version de référence ; elle restera modifiable tant qu'aucun staffing ni réalisé n'est saisi.`))
+    if (
+      !(await confirmAction(
+        `Enregistrer la V${draft.number}${lbl ? ` « ${lbl} »` : ''} ? Elle deviendra la version de référence ; elle restera modifiable tant qu'aucun staffing ni réalisé n'est saisi.`,
+        { title: 'Enregistrer la version', confirmLabel: 'Enregistrer' },
+      ))
+    )
       return
     if (await act(saveVersion(draft.id, lbl), `V${draft.number} enregistrée : c'est la nouvelle référence.`)) setLabel('')
   }
-  const discard = () => {
-    if (draft && confirmAction(`Abandonner le brouillon V${draft.number} ? Ses modifications seront perdues.`))
+  const discard = async () => {
+    if (
+      draft &&
+      (await confirmAction(`Abandonner le brouillon V${draft.number} ? Ses modifications seront perdues.`, {
+        title: 'Abandonner le brouillon',
+        confirmLabel: 'Abandonner',
+        danger: true,
+      }))
+    )
       void act(discardDraft(draft.id), 'Brouillon abandonné.')
   }
 
@@ -469,7 +488,7 @@ function PlanGrid({
                     key={row.id}
                     row={row}
                     ref_={compareRow(row.id)}
-                    isNew={!!compareTable && !compareRow(row.id)}
+                    isNew={!!compareTable && isEmpty(compareRow(row.id)) && !isEmpty(row)}
                     compareLabel={compareLabel}
                     roles={roles}
                     threshold={threshold}
@@ -702,9 +721,12 @@ function PrestationRows({
   const draftError = draft ? validEur(draft.amount) : null
   const draftOk = !!draft && draft.label.trim() !== '' && !draftError
   const [editing, setEditing] = useState(false)
+  // Confirmés dans la modale elle-même (pas de confirm() du navigateur).
   const remove = async () => {
-    if (!confirmAction(`Retirer « ${row.label} » de cette version (budget, charges et coûts) ?`)) return
-    if (await act(removePrestationFromVersion(versionId, row.id))) setEditing(false)
+    if (await act(deletePrestation(versionId, row.id), `« ${row.label} » supprimée.`)) setEditing(false)
+  }
+  const stop = async () => {
+    if (await act(stopPrestation(versionId, row.id), `« ${row.label} » arrêtée dans cette version.`)) setEditing(false)
   }
   const addCost = async () => {
     if (!draft || !draftOk) return
@@ -721,20 +743,26 @@ function PrestationRows({
           roles={roles}
           phases={phases}
           onCancel={() => setEditing(false)}
-          onRemove={() => void remove()}
+          onDelete={() => void remove()}
+          onStop={() => void stop()}
           onSubmit={async (edits) => {
             if (await act(savePrestation(versionId, row.id, edits))) setEditing(false)
           }}
         />
       )}
-      <tr className="presta-row">
+      <tr
+        className={`presta-row${isEmpty(row) ? ' stopped' : ''}${
+          roles.some((r) => spread(r.id) && Math.abs((planned.get(lineKey(row.id, r.id)) ?? 0) - (row.figures.byRole[r.id] ?? 0)) > 0.001)
+            ? ' has-gap'
+            : ''
+        }`} title={isEmpty(row) ? 'Rien sur cette prestation dans cette version' : undefined}>
         <td>
           <div className="presta-label">
             <button type="button" className="disclosure" onClick={onToggle} aria-expanded={open} title="Coûts hors équipe">
               {open ? '▾' : '▸'}
             </button>
             <span className="presta-name">{row.label}</span>
-            {isNew && <span className="chip accent" title={`Absente de la ${compareLabel}`}>nouvelle</span>}
+            {isNew && <span className="chip accent" title={`Rien sur cette prestation dans la ${compareLabel}`}>nouvelle</span>}
           </div>
         </td>
         {roles.map((r) => {
@@ -917,6 +945,51 @@ function PrestationRows({
 
 type CostDraft = { key: string; id?: string; label: string; amount: string }
 
+/** Texte de confirmation d'une suppression : ce que la version affichée perd. */
+function deleteLines(row: PrestationRow): string[] {
+  const f = row.figures
+  const parts = [
+    f.days ? `${fmtNum(f.days)} j de charge` : '',
+    f.budget ? `${fmtEur(f.budget)} de budget` : '',
+    row.extraCosts.length ? `${row.extraCosts.length} coût${row.extraCosts.length > 1 ? 's' : ''} hors équipe` : '',
+  ].filter(Boolean)
+  return [
+    `Supprimer « ${row.label} » du projet ?`,
+    parts.length ? `Cette version perd : ${parts.join(', ')}.` : '',
+    'Cette action est définitive.',
+  ].filter(Boolean)
+}
+
+/** Texte de confirmation d'un arrêt : ce qui passe à 0, le budget engagé, ce qui reste en place. */
+function stopLines(row: PrestationRow, u: PrestationUsage): string[] {
+  const lastBudget = [...u.saved].reverse().find((s) => s.budget)
+  const kept = [u.staffedDays ? `${fmtNum(u.staffedDays)} j staffés` : '', u.actualDays ? `${fmtNum(u.actualDays)} j réalisés` : ''].filter(Boolean)
+  return [
+    `Arrêter « ${row.label} » ? Dans cette version : charge à 0 (charge planifiée effacée), coûts hors équipe retirés, budget à 0 €.`,
+    lastBudget ? `Le budget de ${fmtEur(lastBudget.budget)} (V${lastBudget.number}) passera à 0 € dans cette version.` : '',
+    kept.length ? `${kept.join(' et ')} restent en place.` : '',
+  ].filter(Boolean)
+}
+
+/** Pourquoi une prestation ne peut pas être supprimée : ce qui a été engagé dessus. */
+function usageRules(u: PrestationUsage): string[] {
+  const out = u.saved.map((s) =>
+    [
+      `V${s.number} :`,
+      [s.budget ? `budget ${fmtEur(s.budget)}` : '', s.days ? `${fmtNum(s.days)} j` : '', s.costs ? `coûts ${fmtEur(s.costs)}` : '']
+        .filter(Boolean)
+        .join(', '),
+    ].join(' '),
+  )
+  if (u.staffedDays) out.push(`${fmtNum(u.staffedDays)} j staffés`)
+  if (u.actualDays) out.push(`${fmtNum(u.actualDays)} j réalisés`)
+  if (u.actualCosts) out.push(`${fmtEur(u.actualCosts)} de coûts réalisés`)
+  out.push('« Arrêter la prestation » passe sa charge, son budget et ses coûts à 0 dans la version modifiée ; elle reste dans le projet.')
+  return out
+}
+
+const versionsRule ='Libellé et phase valent pour toutes les versions du plan ; charge, budget et coûts, pour cette version seulement.'
+
 /**
  * Modale d'édition d'une prestation : libellé et phase (communs à toutes les versions),
  * charge par rôle, budget et coûts hors équipe (propres à la version). Tout est enregistré d'un coup.
@@ -926,17 +999,23 @@ function PrestationModal({
   roles,
   phases,
   onCancel,
-  onRemove,
+  onDelete,
+  onStop,
   onSubmit,
 }: {
   row: PrestationRow
   roles: { id: string; code: string }[]
   phases: { id: string; name: string }[]
   onCancel: () => void
-  /** Retire la prestation de la version (après confirmation). */
-  onRemove: () => void
+  /** Supprime la prestation du projet (confirmé dans la modale) : seulement si rien n'a été engagé dessus. */
+  onDelete: () => void
+  /** Arrête la prestation dans la version modifiée (confirmé dans la modale). */
+  onStop: () => void
   onSubmit: (edits: PrestationEdits) => void
 }) {
+  const { data: usage } = useQuery(() => getPrestationUsage(row.id), [row.id])
+  // Étape de confirmation affichée dans le pied de la modale.
+  const [confirming, setConfirming] = useState<'delete' | 'stop' | null>(null)
   const f = row.figures
   const num = (n: number) => (n ? fmtNum(n) : '')
   const toNum = (v: string) => (v.trim() ? parseNum(v) : 0)
@@ -989,10 +1068,38 @@ function PrestationModal({
       onClose={onCancel}
       width={560}
       footer={
+        confirming && usage ? (
+          <div className="modal-confirm" role="alertdialog" aria-label={confirming === 'delete' ? 'Confirmer la suppression' : "Confirmer l'arrêt"}>
+            <div className="modal-confirm-text">
+              {(confirming === 'delete' ? deleteLines(row) : stopLines(row, usage)).map((l, i) => (
+                <p key={i}>{l}</p>
+              ))}
+            </div>
+            <div className="modal-confirm-actions">
+              <button type="button" className="btn ghost" onClick={() => setConfirming(null)}>
+                Annuler
+              </button>
+              <button type="button" className="btn danger" autoFocus onClick={confirming === 'delete' ? onDelete : onStop}>
+                {confirming === 'delete' ? 'Supprimer définitivement' : 'Arrêter la prestation'}
+              </button>
+            </div>
+          </div>
+        ) : (
         <>
-          <button type="button" className="btn ghost danger" style={{ marginRight: 'auto' }} onClick={onRemove}>
-            Retirer de la version
-          </button>
+          <span className="modal-foot-start">
+            {!usage ? null : canDeletePrestation(usage) ? (
+              <button type="button" className="btn ghost danger" onClick={() => setConfirming('delete')}>
+                Supprimer
+              </button>
+            ) : isEmpty(row) ? (
+              <span className="muted small">Prestation arrêtée</span>
+            ) : (
+              <button type="button" className="btn ghost danger" onClick={() => setConfirming('stop')}>
+                Arrêter la prestation
+              </button>
+            )}
+            {usage && !canDeletePrestation(usage) && <Hint up title="Suppression impossible" rules={usageRules(usage)} />}
+          </span>
           <button type="button" className="btn ghost" onClick={onCancel}>
             Annuler
           </button>
@@ -1000,6 +1107,7 @@ function PrestationModal({
             Enregistrer
           </button>
         </>
+        )
       }
     >
       <form
@@ -1011,25 +1119,31 @@ function PrestationModal({
         }}
       >
         <div className="modal-row">
-          <label>
-            Libellé
-            <input className={`field boxed${errors.label ? ' invalid' : ''}`} value={label} onChange={(e) => setLabel(e.target.value)} />
-          </label>
-          <label>
-            Phase
-            <select className="field boxed" value={phaseId} onChange={(e) => setPhaseId(e.target.value)}>
+          <div className="modal-field">
+            <span className="modal-field-title">
+              Libellé <Hint rules={[versionsRule]} />
+            </span>
+            <input
+              className={`field boxed${errors.label ? ' invalid' : ''}`}
+              aria-label="Libellé"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </div>
+          <div className="modal-field">
+            <span className="modal-field-title">
+              Phase <Hint rules={[versionsRule]} />
+            </span>
+            <select className="field boxed" aria-label="Phase" value={phaseId} onChange={(e) => setPhaseId(e.target.value)}>
               {phases.map((ph) => (
                 <option key={ph.id} value={ph.id}>
                   {ph.name}
                 </option>
               ))}
             </select>
-          </label>
+          </div>
         </div>
-        <p className="muted small">
-          Libellé et phase valent pour toutes les versions du plan ; charge, budget et coûts, pour cette version seulement.
-          {phaseId !== row.phase_id && ' Changer de phase oblige à refaire la répartition dans le Calendrier.'}
-        </p>
+        {phaseId !== row.phase_id && <p className="muted small">Changer de phase oblige à refaire la répartition dans le Calendrier.</p>}
 
         <fieldset className="modal-section">
           <legend>Charge (jours)</legend>

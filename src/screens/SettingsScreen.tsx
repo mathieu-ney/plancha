@@ -72,7 +72,14 @@ export function SettingsScreen({ projectId }: { projectId: string }) {
 function ProjectCard({ s }: { s: ProjectSettings }) {
   const p = s.project
   const remove = async () => {
-    if (!confirmAction(`Supprimer définitivement le projet « ${p.name} » et toutes ses données ?`)) return
+    if (
+      !(await confirmAction(`Supprimer définitivement le projet « ${p.name} » et toutes ses données ?`, {
+        title: 'Supprimer le projet',
+        confirmLabel: 'Supprimer définitivement',
+        danger: true,
+      }))
+    )
+      return
     if (await act(deleteProject(p.id), 'Projet supprimé.')) navigate('/')
   }
   return (
@@ -190,8 +197,9 @@ function PhasesCard({ s, holidays }: { s: ProjectSettings; holidays: Set<IsoDate
     const end = start > s.project.end_date ? start : s.project.end_date
     void act(addPhase(s.project.id, `Phase ${s.phases.length + 1}`, start, end))
   }
-  const remove = (id: string, name: string) => {
-    if (confirmAction(`Supprimer la phase « ${name} » ?`)) void act(deletePhase(id))
+  const remove = async (id: string, name: string) => {
+    if (await confirmAction(`Supprimer la phase « ${name} » ?`, { title: 'Supprimer la phase', confirmLabel: 'Supprimer', danger: true }))
+      void act(deletePhase(id))
   }
   return (
     <Card
@@ -300,11 +308,15 @@ function SprintsCard({ s }: { s: ProjectSettings }) {
   const [weeks, setWeeks] = useState(defaultWeeks)
   const [until, setUntil] = useState<string>(s.sprints[s.sprints.length - 1]?.end_date ?? s.project.end_date)
 
-  const generate = () => {
+  const generate = async () => {
     if (!start || weeks < 1 || !until) return
     if (
       s.sprints.length > 0 &&
-      !confirmAction(`Remplacer les ${s.sprints.length} sprints existants par une nouvelle génération ?`)
+      !(await confirmAction(`Remplacer les ${s.sprints.length} sprints existants par une nouvelle génération ?`, {
+        title: 'Générer les sprints',
+        confirmLabel: 'Remplacer',
+        danger: true,
+      }))
     )
       return
     void act(regenerateSprints(s.project.id, start, weeks, until), 'Sprints générés.')
@@ -454,8 +466,14 @@ function RolesCard({ s }: { s: ProjectSettings }) {
   const [newCjm, setNewCjm] = useState<Record<string, { amount: string; date: string }>>({})
 
   const addRole = (roleId: string) => roleId && act(addProjectRole(s.project.id, roleId))
-  const remove = (roleId: string, code: string) => {
-    if (confirmAction(`Retirer le rôle ${code} du projet (et son historique de CJM) ?`))
+  const remove = async (roleId: string, code: string) => {
+    if (
+      await confirmAction(`Retirer le rôle ${code} du projet (et son historique de CJM) ?`, {
+        title: 'Retirer le rôle',
+        confirmLabel: 'Retirer',
+        danger: true,
+      })
+    )
       void act(removeProjectRole(s.project.id, roleId))
   }
   const submitCjm = async (roleId: string) => {
@@ -659,10 +677,16 @@ function MembersCard({ s }: { s: ProjectSettings }) {
                   <IconButton
                     label="Retirer du projet"
                     danger
-                    onClick={() =>
-                      confirmAction(`Retirer ${m.person.first_name} du projet ?`) &&
-                      act(removeMember(s.project.id, m.person.id))
-                    }
+                    onClick={async () => {
+                      if (
+                        await confirmAction(`Retirer ${m.person.first_name} du projet ?`, {
+                          title: 'Retirer du projet',
+                          confirmLabel: 'Retirer',
+                          danger: true,
+                        })
+                      )
+                        void act(removeMember(s.project.id, m.person.id))
+                    }}
                   >
                     ✕
                   </IconButton>

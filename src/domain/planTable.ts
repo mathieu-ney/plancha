@@ -93,7 +93,8 @@ export function buildPlanTable(input: PlanInput, content: VersionContent): PlanT
   const phases: PhaseBlock[] = input.phases.map((phase) => {
     const phaseTotals = emptyFigures()
     const rows: PrestationRow[] = input.prestations
-      .filter((p) => p.phase_id === phase.id && content.budgets.has(p.id))
+      // Toutes les prestations du projet : une prestation sans rien dans la version y figure à 0.
+      .filter((p) => p.phase_id === phase.id)
       .sort((a, b) => a.sort_order - b.sort_order || a.label.localeCompare(b.label))
       .map((p) => {
         const f = emptyFigures()

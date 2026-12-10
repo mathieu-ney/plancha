@@ -34,8 +34,9 @@ async function proposeMove(personId: string | null, from: IsoDate, to: IsoDate) 
   const total = hits.reduce((t, h) => t + h.days, 0)
   const projects = [...new Set(hits.map((h) => h.project))].join(', ')
   if (
-    confirmAction(
+    await confirmAction(
       `${fmtDays(total)} déjà staffé${total > 1 ? 's' : ''} sur ces jours (${projects}). Ouvrir les alertes du projet pour déplacer cette charge ?`,
+      { title: 'Charge déjà staffée', confirmLabel: 'Ouvrir les alertes' },
     )
   ) {
     navigate(`/p/${hits[0].project_id}/syntheses/alertes`)
@@ -113,7 +114,10 @@ function RolesCard() {
                 <IconButton
                   label="Supprimer (si utilisé par aucun projet)"
                   danger
-                  onClick={() => confirmAction(`Supprimer le rôle ${r.code} ?`) && act(deleteRole(r.id))}
+                  onClick={async () => {
+                    if (await confirmAction(`Supprimer le rôle ${r.code} ?`, { title: 'Supprimer le rôle', confirmLabel: 'Supprimer', danger: true }))
+                      void act(deleteRole(r.id))
+                  }}
                 >
                   ✕
                 </IconButton>
@@ -185,9 +189,16 @@ function PersonsCard() {
                 <IconButton
                   label="Supprimer (si membre d'aucun projet)"
                   danger
-                  onClick={() =>
-                    confirmAction(`Supprimer ${p.first_name} ${p.last_name} et ses congés ?`) && act(deletePerson(p.id))
-                  }
+                  onClick={async () => {
+                    if (
+                      await confirmAction(`Supprimer ${p.first_name} ${p.last_name} et ses congés ?`, {
+                        title: 'Supprimer la personne',
+                        confirmLabel: 'Supprimer',
+                        danger: true,
+                      })
+                    )
+                      void act(deletePerson(p.id))
+                  }}
                 >
                   ✕
                 </IconButton>

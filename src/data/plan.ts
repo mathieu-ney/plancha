@@ -2,11 +2,15 @@
  * Plan de charge versionné (SPEC §3.3, §3.4) : versions, prestations, budgets,
  * lignes de charge, coûts hors équipe budgétés.
  *
- * Une prestation (ou un coût hors équipe) est « présente » dans une version
- * quand elle y a un budget. Le brouillon est modifiable, ainsi que la version de
- * référence tant que le projet n’a ni staffing ni réalisé (domain/versionLock).
+ * Une prestation appartient au projet et figure dans toutes les versions (à 0
+ * quand une version n'a rien pour elle). Elle ne se supprime que si rien n'a été
+ * engagé dessus ; sinon on l'« arrête » (tout à 0 dans le brouillon). Un coût hors
+ * équipe est présent dans une version quand il y a un montant. Le brouillon est
+ * modifiable, ainsi que la version de référence tant que le projet n’a ni staffing
+ * ni réalisé (domain/versionLock).
  */
 import type { Transaction } from '@electric-sql/pglite'
+import { getDb } from '../db/client'
 import type { ExtraCostLine, VersionContent } from '../domain/planTable'
 import { lineKey } from '../domain/planTable'
 import type { Strategy } from '../domain/allocation'
@@ -283,8 +287,73 @@ async function setPrestationBudgetTx(tx: Transaction, versionId: string, prestat
   )
 }
 
-/** Retire la prestation de la version (budget, lignes, coûts) ; la supprime si elle n'est plus utilisée nulle part. */
-export function removePrestationFromVersion(versionId: string, prestationId: string): Promise<void> {
+// ───────────── Supprimer / arrêter une prestation ─────────────
+
+/**
+ * Ce qui a été engagé sur une prestation : ses chiffres dans les versions enregistrées,
+ * le staffing et le réalisé. Le brouillon n'en fait pas partie (espace de travail).
+ */
+export type PrestationUsage = {
+  saved: { number: number; budget: number; days: number; costs: number }[]
+  staffedDays: number
+  actualDays: number
+  actualCosts: number
+}
+
+async function prestationUsageTx(tx: Transaction, prestationId: string): Promise<PrestationUsage> {
+  const { rows: saved } = await tx.query<{ number: number; budget: number; days: number; costs: number }>(
+    `select v.number,
+       coalesce((select amount from prestation_budget b where b.version_id = v.id and b.prestation_id = $1), 0)::float8 as budget,
+       coalesce((select sum(days) from load_line l where l.version_id = v.id and l.prestation_id = $1), 0)::float8 as days,
+       coalesce((select sum(cb.amount) from extra_cost_budget cb join extra_cost e on e.id = cb.extra_cost_id
+                 where cb.version_id = v.id and e.prestation_id = $1), 0)::float8 as costs
+     from plan_version v
+     where v.status = 'saved' and v.project_id = (select project_id from prestation where id = $1)
+     order by v.number`,
+    [prestationId],
+  )
+  const { rows } = await tx.query<{ staffed: number; actual: number; costs: number }>(
+    `select
+       coalesce((select sum(days) from staffed_load where prestation_id = $1), 0)::float8 as staffed,
+       coalesce((select sum(days) from actual_load where prestation_id = $1), 0)::float8 as actual,
+       coalesce((select sum(a.amount) from extra_cost_actual a join extra_cost e on e.id = a.extra_cost_id
+                 where e.prestation_id = $1), 0)::float8 as costs`,
+    [prestationId],
+  )
+  return {
+    saved: saved.filter((s) => s.budget || s.days || s.costs),
+    staffedDays: rows[0]?.staffed ?? 0,
+    actualDays: rows[0]?.actual ?? 0,
+    actualCosts: rows[0]?.costs ?? 0,
+  }
+}
+
+/** Lecture seule : pas de notification de changement (writeTx relancerait les requêtes de l'écran). */
+export async function getPrestationUsage(prestationId: string): Promise<PrestationUsage> {
+  const db = await getDb()
+  return db.transaction((tx) => prestationUsageTx(tx, prestationId))
+}
+
+/** Une prestation ne peut être supprimée que si rien n'a été engagé dessus. */
+export const canDeletePrestation = (u: PrestationUsage) =>
+  u.saved.length === 0 && u.staffedDays === 0 && u.actualDays === 0 && u.actualCosts === 0
+
+/** Supprime la prestation du projet, si rien n'a été engagé dessus (le brouillon est effacé avec elle). */
+export function deletePrestation(versionId: string, prestationId: string): Promise<void> {
+  return writeTx(async (tx) => {
+    await assertEditable(tx, versionId)
+    if (!canDeletePrestation(await prestationUsageTx(tx, prestationId)))
+      throw new Error('Cette prestation porte des chiffres dans une version enregistrée, du staffing ou du réalisé : arrêtez-la plutôt.')
+    await markStale(tx, versionId, prestationId)
+    await tx.query(`delete from prestation where id = $1`, [prestationId])
+  })
+}
+
+/**
+ * « Arrêter » la prestation dans le brouillon : charge (et charge planifiée), coûts hors
+ * équipe et budget à 0. Elle reste dans le projet ; staffing et réalisé ne sont pas touchés.
+ */
+export function stopPrestation(versionId: string, prestationId: string): Promise<void> {
   return writeTx(async (tx) => {
     await assertEditable(tx, versionId)
     await markStale(tx, versionId, prestationId)
@@ -295,13 +364,8 @@ export function removePrestationFromVersion(versionId: string, prestationId: str
          and extra_cost_id in (select id from extra_cost where prestation_id = $2)`,
       [versionId, prestationId],
     )
-    await tx.query(`delete from prestation_budget where version_id = $1 and prestation_id = $2`, [
-      versionId,
-      prestationId,
-    ])
-    const { rows } = await tx.query<{ project_id: string }>(`select project_id from prestation where id = $1`, [
-      prestationId,
-    ])
+    await setPrestationBudgetTx(tx, versionId, prestationId, 0)
+    const { rows } = await tx.query<{ project_id: string }>(`select project_id from prestation where id = $1`, [prestationId])
     if (rows[0]) await purgeOrphans(tx, rows[0].project_id)
   })
 }

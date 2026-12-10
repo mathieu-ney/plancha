@@ -101,17 +101,18 @@ describe('valorisation', () => {
         holidays: new Set(),
       },
       {
-        budgets: new Map([['a', 10000]]), // b absente de la version
+        budgets: new Map([['a', 10000]]), // rien pour b dans la version
         lines: new Map([
           [lineKey('a', 'dev'), 10],
           [lineKey('a', 'cp'), 2.5],
-          [lineKey('b', 'dev'), 99],
         ]),
         extraCosts: [{ id: 'x', prestation_id: 'a', label: 'Licence', category: 'licence', amount: 500 }],
       },
     )
     const row = t.phases[0].rows
-    expect(row.map((r) => r.id)).toEqual(['a'])
+    // b appartient au projet : elle figure dans la version, à 0.
+    expect(row.map((r) => r.id)).toEqual(['a', 'b'])
+    expect(row[1].figures).toMatchObject({ budget: 0, days: 0, extraCost: 0 })
     expect(row[0].figures.teamCost).toBe(10 * 480 + 2.5 * 600)
     expect(row[0].figures.margin).toBe(10000 - 6300 - 500)
     expect(row[0].figures.rate).toBeCloseTo(0.32)

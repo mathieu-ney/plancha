@@ -8,6 +8,7 @@ import { StaffingScreen } from './screens/StaffingScreen'
 import { RealiseScreen } from './screens/RealiseScreen'
 import { SynthesesScreen } from './screens/SynthesesScreen'
 import { ToastHost } from './ui/components'
+import { ConfirmHost } from './ui/confirm'
 import { act, confirmAction } from './ui/actions'
 import { navigate, useDbOwnership, useQuery, useRoute } from './ui/hooks'
 
@@ -59,7 +60,14 @@ function Workspace() {
   const [busy, setBusy] = useState(false)
 
   const reset = async () => {
-    if (!confirmAction('Effacer toutes les données locales et charger les données de démo ?')) return
+    if (
+      !(await confirmAction('Effacer toutes les données locales et charger les données de démo ?', {
+        title: 'Données de démo',
+        confirmLabel: 'Effacer et charger',
+        danger: true,
+      }))
+    )
+      return
     setBusy(true)
     if (await act(resetWithDemoData(), 'Données de démo chargées.')) navigate('/')
     setBusy(false)
@@ -163,6 +171,7 @@ function Workspace() {
       </header>
       <main className="page">{screen}</main>
       <ToastHost />
+      <ConfirmHost />
     </>
   )
 }

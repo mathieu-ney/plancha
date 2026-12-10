@@ -111,7 +111,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     for (const [key, d] of content.lines) {
       const [pid, rid] = key.split('|')
       const p = prestaById.get(pid)
-      if (!p || !content.budgets.has(pid)) continue
+      if (!p) continue
       const k = `${p.phase_id}|${rid}`
       lines.set(k, (lines.get(k) ?? 0) + d)
     }
@@ -212,7 +212,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const roleById = new Map(settings.roles.map((r) => [r.role.id, r.role]))
   const prestaGroups = phases.flatMap((ph) =>
     prestations
-      .filter((p) => p.phase_id === ph.id && content.budgets.has(p.id) && (!filter || p.id === filter))
+      .filter((p) => p.phase_id === ph.id && (!filter || p.id === filter))
       .map((p) => ({
         presta: p,
         phase: ph,
@@ -520,7 +520,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               {phases.map((ph) => (
                 <optgroup key={ph.id} label={ph.name}>
                   {prestations
-                    .filter((p) => p.phase_id === ph.id && content.budgets.has(p.id))
+                    .filter((p) => p.phase_id === ph.id)
                     .map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.label}
@@ -583,7 +583,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                               line: pairs.lines.get(k) ?? 0,
                               planned: pairs.planned.get(k) ?? 0,
                               lines: prestations
-                                .filter((p) => p.phase_id === ph.id && content.budgets.has(p.id) && content.lines.has(`${p.id}|${role.id}`))
+                                .filter((p) => p.phase_id === ph.id && content.lines.has(`${p.id}|${role.id}`))
                                 .map((p) => ({
                                   prestationId: p.id,
                                   label: p.label,
@@ -596,19 +596,28 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                           editable={editable}
                           onStrategy={(prestationId, s) => act(setLoadLineStrategy(version.id, prestationId, role.id, s))}
                           onGo={(ph) => setStart(mondayOf(ph.start_date))}
-                          onSpread={(ph, planned, st) => {
+                          onSpread={async (ph, planned, st) => {
                             if (
                               st &&
                               planned > 0 &&
-                              !confirmAction(`Répartir ${role.code} sur ${ph.name} ? Les charges planifiées de ce couple (retouches comprises) seront remplacées.`)
+                              !(await confirmAction(
+                                `Répartir ${role.code} sur ${ph.name} ? Les charges planifiées de ce couple (retouches comprises) seront remplacées.`,
+                                { title: 'Répartir', confirmLabel: 'Répartir' },
+                              ))
                             )
                               return
                             void act(spreadPhaseRole(version.id, ph.id, role.id).then(() => undefined), `${role.code} · ${ph.name} réparti.`)
                           }}
-                          onReset={(ph) =>
-                            confirmAction(`Effacer la charge planifiée de ${role.code} sur ${ph.name} pour la saisir à la main ?`) &&
-                            act(resetPhaseRole(version.id, ph.id, role.id))
-                          }
+                          onReset={async (ph) => {
+                            if (
+                              await confirmAction(`Effacer la charge planifiée de ${role.code} sur ${ph.name} pour la saisir à la main ?`, {
+                                title: 'Réinitialiser',
+                                confirmLabel: 'Effacer',
+                                danger: true,
+                              })
+                            )
+                              void act(resetPhaseRole(version.id, ph.id, role.id))
+                          }}
                         />
                       </span>
                     </th>

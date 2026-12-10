@@ -1,4 +1,5 @@
 import { friendlyError } from '../data'
+import { requestConfirm, type ConfirmOptions } from './confirmStore'
 
 // ───────────── Messages (toast) ─────────────
 
@@ -42,8 +43,9 @@ export async function act(p: Promise<unknown>, success?: string): Promise<boolea
   }
 }
 
-export function confirmAction(message: string): boolean {
-  return window.confirm(message)
+/** Demande une confirmation dans l'application (fenêtre modale, pas window.confirm). */
+export function confirmAction(message: string, options?: ConfirmOptions): Promise<boolean> {
+  return requestConfirm(message, options)
 }
 
 // ───────────── Formats ─────────────

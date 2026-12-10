@@ -381,10 +381,15 @@ function WeekCard({
                   <button
                     type="button"
                     className="link"
-                    onClick={() =>
-                      confirmAction(`Rouvrir la semaine ${weekNumber(week)} de ${name(m)} ? Elle ne comptera plus dans le consommé tant qu’elle n’est pas revalidée.`) &&
-                      act(reopenWeek(projectId, pid, week))
-                    }
+                    onClick={async () => {
+                      if (
+                        await confirmAction(
+                          `Rouvrir la semaine ${weekNumber(week)} de ${name(m)} ? Elle ne comptera plus dans le consommé tant qu’elle n’est pas revalidée.`,
+                          { title: 'Rouvrir la semaine', confirmLabel: 'Rouvrir' },
+                        )
+                      )
+                        void act(reopenWeek(projectId, pid, week))
+                    }}
                   >
                     Rouvrir
                   </button>
@@ -402,10 +407,16 @@ function WeekCard({
                       type="button"
                       className="link"
                       title="Abandonner la saisie et reprendre la proposition du staffing"
-                      onClick={() =>
-                        confirmAction(`Abandonner la saisie de ${name(m)} pour cette semaine et reprendre le staffing ?`) &&
-                        act(resetWeekToStaffing(projectId, pid, week))
-                      }
+                      onClick={async () => {
+                        if (
+                          await confirmAction(`Abandonner la saisie de ${name(m)} pour cette semaine et reprendre le staffing ?`, {
+                            title: 'Abandonner la saisie',
+                            confirmLabel: 'Abandonner',
+                            danger: true,
+                          })
+                        )
+                          void act(resetWeekToStaffing(projectId, pid, week))
+                      }}
                     >
                       Reprendre le staffing
                     </button>

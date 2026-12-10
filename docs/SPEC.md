@@ -61,7 +61,7 @@ Remplacer le Google Sheet « Suivi Temps BDN » (et les outils Runn / Novus qui 
 
 | Entité | Champs principaux | Remarques |
 |---|---|---|
-| **Prestation** | projet, phase, libellé | **Une prestation appartient à une seule phase.** Non versionnée ; son budget est porté par la version du plan (cf. 3.4). Une prestation ajoutée dans un brouillon n'a de budget que dans cette version et les suivantes. |
+| **Prestation** | projet, phase, libellé | **Une prestation appartient à une seule phase.** Non versionnée : elle appartient au projet et figure dans toutes les versions du plan, à 0 là où une version n'a rien pour elle ; son budget, sa charge et ses coûts sont portés par chaque version (cf. 3.4). **Suppression** possible seulement si rien n'a été engagé dessus : ni budget, ni charge, ni coût dans une version enregistrée, ni staffing, ni réalisé (le contenu de la version modifiée est effacé avec elle). Sinon on l'**arrête** : budget, charge (et charge planifiée) et coûts hors équipe passent à 0 dans la version modifiée ; staffing et réalisé restent. |
 | **Coût hors équipe** | prestation, libellé, catégorie | Ex. licence, sous-traitance, frais. Le montant budgété est porté par la version (cf. 3.4) ; les montants réels sont saisis dans le Réalisé (cf. 3.5). |
 
 Le budget se saisit dans l'écran **Plan de charge** (vue Tableau, « + Prestation » par phase) ; il n'y a pas d'écran Budget distinct.

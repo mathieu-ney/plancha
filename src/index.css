@@ -245,6 +245,13 @@ table.plan-grid td.num .field { text-align: right; }
 .plan-grid .phase-row td .muted { font-weight: 400; font-size: 11px; margin-left: 4px; }
 .plan-grid .phase-row td.num { color: var(--text); }
 .plan-grid .presta-row td { height: 32px; }
+.plan-grid .presta-row.stopped td { color: var(--text-3, #9aa0ab); }.btn.danger:not(.ghost) { background: var(--danger); border-color: var(--danger); color: #fff; }
+.confirm-message { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); white-space: pre-line; }
+.modal-confirm { display: grid; gap: 10px; width: 100%; padding: 10px 12px; border-radius: 8px; background: var(--danger-soft); }
+.modal-confirm-text p { margin: 0 0 4px; font-size: 13px; line-height: 1.45; color: var(--text); }
+.modal-confirm-text p:first-child { font-weight: 600; }
+.modal-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.modal-foot-start { display: inline-flex; align-items: center; gap: 4px; margin-right: auto; }
 .plan-grid .total-row td { background: var(--surface); font-weight: 700; border-top: 2px solid var(--text); height: 40px; }
 .plan-grid .sub-row td { background: #fbfbfc; font-size: 12px; }
 .presta-label { display: flex; align-items: center; gap: 4px; padding-left: 8px; }
@@ -265,7 +272,10 @@ table.plan-grid td.num .field { text-align: right; }
 .rate-pill.low { background: #fff4d6; color: #8a5a00; }
 .rate-pill.neg { background: var(--danger-soft); color: var(--danger); }
 .warn-mark { color: var(--warn); }
-.plan-gap { display: block; font-size: 10px; line-height: 11px; color: var(--warn); font-weight: 600; cursor: help; }
+table.plan-grid td.role-col { position: relative; }
+/* Place réservée sous les cases quand un écart ◆ est affiché : toutes les cases de la ligne restent alignées. */
+table.plan-grid tr.has-gap > td { padding-bottom: 15px; }
+.plan-gap { position: absolute; right: 8px; bottom: 2px; font-size: 10px; line-height: 11px; color: var(--warn); font-weight: 600; cursor: help; white-space: nowrap; }
 .plan-grid .phase-row .chip { margin-left: 6px; }
 
 /* ───────── Calendrier (variante A) ───────── */
@@ -716,6 +726,8 @@ table.cal tr.role-row th.sticky .role-name { flex: 0 1 auto; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 14px; }
 .modal-form { display: grid; gap: 12px; }
 .modal-form label { display: grid; gap: 4px; font-size: 11px; font-weight: 600; color: var(--text-2); }
+.modal-form .modal-field { display: grid; gap: 4px; }
+.modal-field-title { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--text-2); }
 .modal-form .field { width: 100%; box-sizing: border-box; font-size: 13px; font-weight: 400; color: var(--text); }
 .modal-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .modal-form .small { font-size: 12px; margin: 0; line-height: 1.45; }
