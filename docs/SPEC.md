@@ -1,6 +1,12 @@
 # Spécification fonctionnelle — PlanCha (plan-charge-web)
 
-> Version 1.1 · 08/12/2026 · Validée.
+> Version 1.4 · 10/12/2026 · Validée.
+>
+> 1.4 : les deux calendriers (Staffing, Plan de charge) se regroupent **par rôle** ou **par prestation** (5). Retour arrière et Suppr effacent la sélection (4.6). Dans le Tableau du plan, la charge par rôle se saisit en **jours ou en ETP** (5).
+>
+> 1.3 : la **stratégie de répartition se choisit par ligne de charge** (prestation × rôle), versionnée avec le plan ; celle du rôle dans le projet devient la valeur par défaut. La répartition d'un couple phase × rôle place chaque prestation avec sa stratégie, en partageant les ressources génériques (3.2, 3.4, 4.2).
+>
+> 1.2 : la version de référence du plan de charge reste **modifiable tant que le projet n'a ni staffing ni réalisé** ; elle est figée dès le premier jour staffé ou réalisé (3.4, décision 4).
 >
 > 1.1 : seul le plan de charge est versionné ; le staffing est un état unique enregistré automatiquement (3.4, 4.3, décision 4). L'écran **Staffing**, présenté en calendrier, remplace l'onglet Calendrier (vue 5) ; menu : Plan de charge · Staffing · Réalisé · Synthèses, plus ⚙ Paramètres. Le « vendu HT » est remplacé par le **budget** de la prestation (3.3, 4.5). Règles d'imputation des retouches par prestation (4.2). Le réalisé est saisi et validé par le chef de projet (décision 6 bis). **L'écran Budget est fusionné dans le Plan de charge** : prestations et budgets se saisissent dans la vue Tableau du plan, et le **budget est versionné avec le plan** (cas de l'avenant, 3.3 et 3.4) ; les coûts hors équipe réels se saisissent dans le Réalisé (3.5), la consommation se lit dans Synthèses (vue Projet), les CJM se gèrent dans Paramètres (3.2).
 >
@@ -47,7 +53,7 @@ Remplacer le Google Sheet « Suivi Temps BDN » (et les outils Runn / Novus qui 
 | **Phase** | projet, ordre, nom, date de début, date de fin | Ex. pré-lancement, conception, réalisation, recette, garantie. Nombre libre. |
 | **Sprint** | projet, numéro, date de début, date de fin | Générés depuis la date de début du **Sprint 1** et une durée (en semaines), puis modifiables un par un. **Pas de Sprint 0** : avant le Sprint 1, seules les phases s'appliquent. |
 | **Date clé** | projet, date, libellé | Jalons (kick-off, MEP…) affichés dans les calendriers. |
-| **Rôle du projet** | projet, rôle, stratégie de répartition | Les rôles du référentiel utilisés par le projet. Stratégie : Uniforme / Finir au plus vite / Privilégier la disponibilité / Emploi du temps hebdo stable (cf. 4.2). |
+| **Rôle du projet** | projet, rôle, stratégie de répartition | Les rôles du référentiel utilisés par le projet. Stratégie : Uniforme / Finir au plus vite / Privilégier la disponibilité / Emploi du temps hebdo stable (cf. 4.2) ; c'est la stratégie **par défaut** des lignes de charge du rôle, chacune pouvant avoir la sienne (3.4). |
 | **CJM** | rôle du projet, montant (€), date d'effet | Coût journalier moyen du rôle sur ce projet, historisé. Le CJM applicable à un jour est celui dont la date d'effet est la plus récente ≤ ce jour. |
 | **Membre** | projet, personne, rôle | Une personne a **un rôle par projet**. |
 
@@ -66,8 +72,8 @@ Le budget se saisit dans l'écran **Plan de charge** (vue Tableau, « + Prestati
 
 | Entité | Champs principaux | Remarques |
 |---|---|---|
-| **Version du plan** | projet, numéro, statut (brouillon / enregistrée), date, libellé ou commentaire | Une seule version en brouillon à la fois. Une version **enregistrée** n'est plus modifiable ; une nouvelle version part d'une copie de la dernière version enregistrée. |
-| **Ligne de charge** | version, prestation, rôle, jours | « 25 j de Dev sur la prestation X ». C'est le plan de charge au niveau agrégé. |
+| **Version du plan** | projet, numéro, statut (brouillon / enregistrée), date, libellé ou commentaire | Une seule version en brouillon à la fois. Une version **enregistrée** est figée, sauf la version de référence tant que le projet n'a ni staffing ni réalisé (voir les règles ci-dessous) ; une nouvelle version part d'une copie de la dernière version enregistrée. |
+| **Ligne de charge** | version, prestation, rôle, jours, stratégie de répartition (facultative) | « 25 j de Dev sur la prestation X ». C'est le plan de charge au niveau agrégé. Sans stratégie propre, la ligne suit celle du rôle dans le projet (3.2). Changer la stratégie d'une ligne rend la répartition de son couple phase × rôle « à refaire ». |
 | **Budget de prestation** | version, prestation, budget (€) | Le budget du projet dans une version = somme des budgets de ses prestations. Un avenant se traduit par une nouvelle version dont les budgets changent ; l'écart à la version précédente est affiché. |
 | **Budget coût hors équipe** | version, coût hors équipe, montant budgété (€) | |
 | **Ressource générique** | projet, rôle, rang, libellé, jours d'absence | Ex. « Développeur 1 », « Développeur 2 ». Créées par la répartition automatique ; communes aux versions (même rôle et même rang = même ressource). |
@@ -78,6 +84,7 @@ Règles :
 
 - **Enregistrement du plan** : manuel (« Enregistrer la version »), avec un libellé facultatif (ex. « Après COPIL du 25/06 »). Tant qu'elle n'est pas enregistrée, la version est un brouillon.
 - **Version de référence** : la dernière version **enregistrée**. Le staffing est toujours comparé à elle ; un brouillon n'a aucun effet sur le staffing, les écarts ni les alertes tant qu'il n'est pas enregistré.
+- **Modification de la version de référence** : tant que le projet n'a **ni staffing ni réalisé** (aucun jour staffé, aucun jour ou semaine de réalisé saisi, aucun coût hors équipe réel), la version de référence reste modifiable directement, sans brouillon, à condition qu'aucun brouillon ne soit en cours. Ses modifications s'appliquent aussitôt aux synthèses et aux alertes. Dès le premier jour staffé ou réalisé, elle est **figée** : on passe par « Nouvelle version ». Si staffing et réalisé sont entièrement effacés, elle redevient modifiable. Les versions plus anciennes sont toujours figées.
 - Enregistrer une nouvelle version **ne modifie pas** le staffing : seule la référence change, et les écarts sont recalculés.
 - **Pas d'historique du staffing** (ni photo à l'enregistrement d'une version). Un journal des modifications pourra être ajouté plus tard si le besoin apparaît.
 - **Reste à pourvoir** d'une ressource générique, par jour : sa charge planifiée dans la version de référence − les charges staffées qui la couvrent. Une ressource générique n'est affichée que tant qu'il lui reste une charge à pourvoir (remplacement partiel dans le temps ou en volume = seul le reliquat reste affiché).
@@ -101,16 +108,16 @@ Un jour ouvré est un jour du lundi au vendredi qui n'est pas férié. Pour une 
 
 ### 4.2 Répartition automatique du plan de charge
 
-Déclenchée depuis l'écran **Plan de charge**, sur la version en brouillon, pour un couple **phase × rôle**, selon la **stratégie de répartition** choisie pour le rôle dans le projet (cf. 3.2).
+Déclenchée depuis l'écran **Plan de charge**, sur une version modifiable (3.4), pour un couple **phase × rôle**. Les prestations de la phase qui portent le rôle sont placées **une par une**, dans l'ordre du Tableau, chacune selon **sa stratégie de répartition** : celle de sa ligne de charge, à défaut celle du rôle dans le projet (3.2). La stratégie se choisit dans le Tableau (détail de la prestation) ou dans le menu Répartir de la vue Calendrier.
 
 #### Étapes communes
 
-1. **Charge à répartir** : D = somme des lignes de charge du rôle sur les prestations de la phase.
-2. **Jours disponibles** : les jours ouvrés de la phase, moins les jours d'absence de la ressource générique.
+1. **Charge à répartir** : pour chaque prestation, D = sa ligne de charge pour le rôle.
+2. **Jours disponibles** : les jours ouvrés de la phase, moins les jours d'absence de la ressource générique et la charge déjà placée sur elle par les prestations précédentes de la phase (**ressources partagées**).
 3. **Absences** : les jours d'absence d'une ressource générique sont répartis uniformément sur ses jours ouvrés de présence ; ces jours ne portent pas de charge.
-4. **Nombre de ressources génériques** : le plus petit k permettant de placer D dans la phase avec la stratégie choisie, sans dépasser **1 j/jour** par ressource. Les ressources génériques d'un rôle sont communes à toutes les phases : « Développeur 1 » en conception et en réalisation est la même ressource générique.
+4. **Nombre de ressources génériques** : le plus petit k permettant de placer D dans la phase avec la stratégie choisie, sans dépasser **1 j/jour** par ressource. Une prestation utilise d'abord les ressources qui ont encore de la place, puis ajoute des ressources de rang supérieur (une ressource déjà pleine est sautée). Les ressources génériques d'un rôle sont communes à toutes les phases : « Développeur 1 » en conception et en réalisation est la même ressource générique.
 5. **Placement** selon la stratégie (ci-dessous). Pas de 0,25 j. **Tous les jours prévus sont placés** : le total réparti est égal à D.
-6. **Ventilation par prestation** : si plusieurs prestations de la phase portent le rôle, la charge de chaque jour est ventilée au prorata des lignes de charge, au pas de 0,25 j, le reliquat allant à la première prestation.
+6. **Par prestation** *(1.3)* : chaque prestation étant placée séparément, sa charge planifiée est exactement sa ligne de charge ; il n'y a plus de ventilation au prorata entre prestations.
 
 #### Stratégies
 
@@ -207,7 +214,8 @@ S'applique aux deux calendriers : **Staffing** et **Plan de charge** (vue Calend
 - **Jours bloqués** : un jour férié ou un congé (dans la limite de 1 − congé du jour) ne reçoit pas la valeur prévue ; elle n'est **pas reportée**. Les jours non placés sont listés dans l'aperçu puis dans un message (« 3 j non placés : 14/07 férié, congé de Hugo du 10 au 14/08 »), et l'écart éventuel avec le plan remonte dans les Alertes.
 - Le **réalisé validé** n'est jamais écrasé.
 - Pas de borne de phase : coller au-delà de la phase d'une ligne est permis et produit, le cas échéant, une alerte « Hors phase ».
-- **Ctrl + Z** annule le collage en une seule fois.
+- **Retour arrière** retire 0,25 j à chaque cellule sélectionnée (1 → 0,75 → 0,5 → 0,25 → 0) ; **Suppr** la remet à 0. Mêmes règles qu'un collage (réalisé validé intact, imputation par prestation).
+- **Ctrl + Z** annule le dernier collage ou effacement en une seule fois.
 - Dans le **Plan de charge**, un collage est une retouche à la main : chaque jour modifié est imputé selon les règles ci-dessus (4.2, retouches et imputation par prestation).
 
 ## 5. Vues
@@ -216,8 +224,8 @@ Les vues sont organisées **par rôle** : la ligne du rôle porte le plan de cha
 
 | Vue | Contenu |
 |---|---|
-| **Staffing** | Présenté en **calendrier** (il n'y a pas d'onglet Calendrier distinct). Sélecteur d'échelle **Jour · Sprint · Mois · Phases** : mêmes lignes à toutes les échelles, seules les colonnes changent ; cliquer une colonne ouvre l'échelle Jour sur cette période. En **Jour** : une colonne par jour, charge (0,25 → 1), jours fériés et congés identifiables d'un coup d'œil, en-têtes mois, semaine, sprint, phase, dates clés ; pour une personne, la charge prévue sur ses autres projets est signalée. Saisie et modification directes du staffing (enregistrement automatique) ; saisie par période. La ligne Prévu du rôle est en **lecture seule** (elle se modifie dans l'écran Plan de charge). En **Sprint** (plus une colonne « avant / hors sprints »), **Mois** et **Phases** : lecture seule, totaux de jours par période avec écart au plan. L'en-tête affiche la version de référence du plan et l'état d'enregistrement du staffing. Sélection avec somme, copier-coller et semaine type : voir 4.6. |
-| **Plan de charge** | Sur la version en brouillon ; « Enregistrer la version ». Vue **Tableau** : prestations par phase (« + Prestation »), budget, lignes de charge par rôle, coûts hors équipe budgétés, coût et marge, écarts à la version de référence. Vue **Calendrier** : ressources génériques par rôle, répartition automatique et Réinitialiser, retouches à la main. Dans la vue Calendrier : sélection avec somme, copier-coller et semaine type (4.6). |
+| **Staffing** | Présenté en **calendrier** (il n'y a pas d'onglet Calendrier distinct). Sélecteur d'échelle **Jour · Sprint · Mois · Phases** : mêmes lignes à toutes les échelles, seules les colonnes changent ; cliquer une colonne ouvre l'échelle Jour sur cette période. En **Jour** : une colonne par jour, charge (0,25 → 1), jours fériés et congés identifiables d'un coup d'œil, en-têtes mois, semaine, sprint, phase, dates clés ; pour une personne, la charge prévue sur ses autres projets est signalée. Lignes **groupées par rôle** (la prestation d'une case apparaît au survol) ou **par prestation** : un groupe par prestation de la référence, dans l'ordre des phases, avec une ligne par personne (ou reste à pourvoir) précédée du code de son rôle ; la case ne montre alors que la charge de cette prestation, et une saisie lui est imputée. Le choix est commun aux deux calendriers et conservé. Saisie et modification directes du staffing (enregistrement automatique) ; saisie par période. La ligne Prévu du rôle est en **lecture seule** (elle se modifie dans l'écran Plan de charge). En **Sprint** (plus une colonne « avant / hors sprints »), **Mois** et **Phases** : lecture seule, totaux de jours par période avec écart au plan. L'en-tête affiche la version de référence du plan et l'état d'enregistrement du staffing. Sélection avec somme, copier-coller et semaine type : voir 4.6. |
+| **Plan de charge** | Sur la version en brouillon, ou sur la version de référence tant que le projet n'a ni staffing ni réalisé (3.4) ; « Enregistrer la version ». Un bandeau indique si la version est modifiable ou figée. Vue **Tableau** : prestations par phase (« + Prestation »), budget, lignes de charge par rôle saisies **en jours ou en ETP** (1 ETP = 5 j/semaine sur les jours ouvrés hors fériés de la phase de la prestation ; stockage en jours au 0,25 j près ; ligne de phase en ETP de la phase, Total projet = somme des ETP des phases ; choix conservé), coûts hors équipe budgétés, coût et marge, écarts à la version de référence. Vue **Calendrier** : ressources génériques groupées par rôle ou par prestation (même sélecteur que le Staffing ; par prestation, une retouche est imputée à la prestation du groupe), répartition automatique et Réinitialiser, retouches à la main. Dans la vue Calendrier : sélection avec somme, copier-coller et semaine type (4.6). |
 | **Réalisé** | Saisie et validation hebdomadaires par le chef de projet (pré-remplies depuis le staffing) ; coûts hors équipe réels. |
 | **Projet** (menu Synthèses) | Toujours sur la **version de référence** (un brouillon n'y entre pas). Trois indicateurs, chacun avec un verdict coloré : **Où en est-on ?** (consommé − attendu à date, en avance / conforme / en retard à ±5 %, principal écart), **Où va-t-on ?** (marge prévue, seuil 20 %, écart à la marge du plan de charge), **Ce qui reste à régler** (alertes élevées, reste à pourvoir et prochaine arrivée à pourvoir, liens vers les Alertes et le Staffing). Chaque indicateur porte un petit graphique (barre de consommation, jauge de marge 0–40 % avec seuil, anneau de couverture du staffing). Une carte **Versions du plan de charge** compare les versions enregistrées (et le brouillon, signalé comme tel) : budget, coût du plan valorisé, marge et jours. Budget, consommé et jours se lisent dans la ligne Total du tableau. Tableau par phase et prestation : Plan / Prévu (écart au plan) / Réalisé / Reste à faire en jours ; budget, barre de consommation (consommé, coût final prévu, trait de l'**attendu à date** ; la barre entière représente le budget, un dépassement prévu remplit la barre en hachuré rouge ; un consommé en avance de plus de 5 % sur l'attendu est signalé), coût final prévu et marge prévue (= Restant) en €. Pas de marge réelle affichée. Une prestation se déplie **par rôle** (pas de détail par personne), avec dates d'arrivée et de sortie et le reste à pourvoir des ressources génériques. Pas de filtre : la vue porte sur tout le projet (le détail par rôle s'obtient en dépliant une prestation). Pas d'export dans cette version. |
 | **Alertes** (menu Synthèses) | Sélecteur **Projet · Alertes** dans l'écran Synthèses, avec le nombre d'alertes élevées et basses. Staffing comparé à la **version de référence**, recalculé à chaque modification du staffing. Une liste unique, sans filtre : **Élevées** — *Total différent du plan* (rôle, phase · prestation, mini-barre plan vs staffé, écart en jours, explication) *Charge sur un congé* (personne, congé, jours à déplacer, action Déplacer…) et *Poste à pourvoir bientôt* (ressource générique, date d'arrivée, jours staffés) —, puis **Basses** regroupées par type : *Hors phase* (mini-frise phase et dépassement, jours staffés avant ou après, dates), *Surcharge* (plus d'1 j par jour ; personne, charge par jour, période, répartition entre projets), *Réalisé non validé* (semaine, lien vers le Réalisé). Chaque ligne mène au Staffing (ou au Réalisé) filtré sur le couple ou la personne concernée. |
@@ -246,7 +254,7 @@ Aucun nom, client, montant ou identifiant réel n'est repris.
 
 ### Versions
 
-4. **Création d'une version** (révisée en 1.1) : une nouvelle version du plan est créée explicitement (« Nouvelle version ») en brouillon, à partir d'une copie de la dernière version enregistrée, puis enregistrée manuellement. Le staffing n'est pas versionné et ne crée jamais de version.
+4. **Création d'une version** (révisée en 1.1) : une nouvelle version du plan est créée explicitement (« Nouvelle version ») en brouillon, à partir d'une copie de la dernière version enregistrée, puis enregistrée manuellement. Le staffing n'est pas versionné et ne crée jamais de version. *(1.2)* Avant tout staffing ou réalisé, la version de référence se modifie directement (3.4) : un outil utilisé par un chef de projet, sans accès concurrents, n'a pas besoin de figer un plan que personne n'exécute encore.
 
 ### Réalisé
 

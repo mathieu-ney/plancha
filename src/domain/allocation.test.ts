@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocate, spreadAbsence, type AllocCell, type AllocInput } from './allocation'
+import { allocate, allocateLines, spreadAbsence, type AllocCell, type AllocInput } from './allocation'
 import { addDays, isoDow, mondayOf, type IsoDate } from './dates'
 import { imputeEdit } from './imputation'
 
@@ -193,5 +193,63 @@ describe('Imputation des retouches', () => {
     expect(Object.fromEntries(withExcess.moves)).toEqual({ L1: -1 })
     const noExcess = imputeEdit({ order, deficit: new Map([['L1', 1], ['L2', 0]]), parts, delta: -2 })
     expect(Object.fromEntries(noExcess.moves)).toEqual({ L2: -2 })
+  })
+})
+
+describe('répartition par prestation (mode par ligne, ressources partagées)', () => {
+  const wd = weekdays(20)
+  const lines = (...l: [string, number, AllocInput['strategy']][]) =>
+    l.map(([prestationId, days, strategy]) => ({ prestationId, days, strategy }))
+  const ok = (r: ReturnType<typeof allocateLines>) => {
+    if (!r.ok) throw new Error(r.error)
+    return r
+  }
+  const ofPresta = (cells: AllocCell[], id: string) => cells.filter((c) => c.prestationId === id)
+
+  it('une seule ligne : même résultat que la répartition classique', () => {
+    const a = ok(allocateLines({ workingDays: wd, lines: lines(['P', 13, 'weekly']) }))
+    const b = run({ strategy: 'weekly', workingDays: wd }, 13)
+    expect(a.resourceCount).toBe(b.resourceCount)
+    expect(a.cells).toEqual(b.cells)
+  })
+
+  it('la seconde prestation utilise la place laissée libre sur la même ressource', () => {
+    const r = ok(allocateLines({ workingDays: wd, lines: lines(['A', 10, 'uniform'], ['B', 10, 'uniform']) }))
+    expect(r.resourceCount).toBe(1)
+    for (const d of wd) expect(byRank(r.cells).get(1)?.get(d)).toBe(1)
+    expect(total(ofPresta(r.cells, 'A'))).toBe(10)
+    expect(total(ofPresta(r.cells, 'B'))).toBe(10)
+  })
+
+  it('une ressource saturée est sautée : la prestation suivante ajoute une ressource', () => {
+    const r = ok(allocateLines({ workingDays: wd, lines: lines(['A', 20, 'asap'], ['B', 5, 'uniform']) }))
+    expect(r.resourceCount).toBe(2)
+    expect(ofPresta(r.cells, 'A').every((c) => c.rank === 1)).toBe(true)
+    expect(ofPresta(r.cells, 'B').every((c) => c.rank === 2)).toBe(true)
+    expect(total(ofPresta(r.cells, 'B'))).toBe(5)
+  })
+
+  it('chaque ligne suit son propre mode', () => {
+    const r = ok(allocateLines({ workingDays: wd, lines: lines(['A', 5, 'uniform'], ['B', 3, 'asap']) }))
+    const b = ofPresta(r.cells, 'B').sort((x, y) => x.date.localeCompare(y.date))
+    // Au plus vite : B prend toute la place libre dès le premier jour (1 − 0,25 j de A).
+    expect(b[0].date).toBe(wd[0])
+    expect(b[0].days).toBe(0.75)
+    expect(total(b)).toBe(3)
+    // Jamais plus d'1 j par jour et par ressource.
+    for (const days of byRank(r.cells).values()) for (const v of days.values()) expect(v).toBeLessThanOrEqual(1)
+  })
+
+  it('les absences réduisent la place disponible pour toutes les lignes', () => {
+    const absences = new Map([[1, new Map(wd.slice(0, 10).map((d) => [d, 1]))]])
+    const r = ok(allocateLines({ workingDays: wd, absences, lines: lines(['A', 10, 'asap']) }))
+    expect(r.resourceCount).toBe(1)
+    expect(r.cells.every((c) => !wd.slice(0, 10).includes(c.date))).toBe(true)
+  })
+
+  it('signale la prestation en échec', () => {
+    const r = allocateLines({ workingDays: wd, maxResources: 1, lines: lines(['A', 20, 'asap'], ['B', 1, 'uniform']) })
+    expect(r.ok).toBe(false)
+    if (!r.ok && 'prestationId' in r) expect(r.prestationId).toBe('B')
   })
 })

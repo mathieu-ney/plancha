@@ -19,8 +19,16 @@ import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
 import { parseNum, showToast } from '../ui/actions'
-import { CalendarHead, CalendarNav } from '../ui/calendar'
-import { dayClass as dayClassOf, defaultRepeatUntil, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
+import { CalendarHead, CalendarNav, GroupingToggle } from '../ui/calendar'
+import {
+  dayClass as dayClassOf,
+  defaultRepeatUntil,
+  fmtNum,
+  parseRowKey,
+  useCalendarWindow,
+  useFitWeeks,
+  useGrouping,
+} from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
 import { Modal } from '../ui/modal'
 import { StatusPill } from '../ui/statusPill'
@@ -73,9 +81,10 @@ type PeriodForm = { personId: string; prestationId: string; from: IsoDate; to: I
 
 function StaffingView({ projectId, focus, settings, prestations, staffing, holidays }: ViewProps) {
   const { project, phases, sprints, members } = settings
-  const { start, setStart, days, today } = useCalendarWindow(project, focus)
+  const { start, setStart, days, today, setWeeks } = useCalendarWindow(project, focus)
   const [scale, setScale] = useState<Scale>('day')
   const [filter, setFilter] = useState('')
+  const [grouping, setGrouping] = useGrouping()
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
   const [saving, setSaving] = useState(0)
@@ -105,6 +114,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const covers = new Map<string, Set<string>>() // personne|date → ressources couvertes
     const roleStaffed = new Map<string, number>() // rôle|date
     const rolePhaseStaffed = new Map<string, number>() // rôle|phase
+    const prestaStaffed = new Map<string, number>() // prestation|date
+    const personPresta = new Set<string>() // personne|prestation (staffée au moins un jour)
     for (const s of staffing.staffed) {
       if (s.generic_resource_id) {
         add(covered, `${s.generic_resource_id}|${s.date}|${s.prestation_id}`, s.days)
@@ -119,11 +130,16 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       parts.set(s.prestation_id, (parts.get(s.prestation_id) ?? 0) + s.days)
       staffedParts.set(k, parts)
       if (role) add(roleStaffed, `${role}|${s.date}`, s.days)
+      add(prestaStaffed, `${s.prestation_id}|${s.date}`, s.days)
+      personPresta.add(`${s.person_id}|${s.prestation_id}`)
     }
     const rolePlan = new Map<string, number>() // rôle|date
     const remaining = new Map<string, number>() // générique|date
     const remainingTotal = new Map<string, number>() // générique
     const span = new Map<string, { first: IsoDate; last: IsoDate }>() // générique : arrivée, sortie
+    const prestaPlan = new Map<string, number>() // prestation|date
+    const remainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j
+    const remainingByPresta = new Map<string, number>() // générique|prestation
     for (const p of staffing.planned) {
       const g = resById.get(p.generic_resource_id)
       if (!g) continue
@@ -131,10 +147,15 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
       if (!keep(p.prestation_id)) continue
       add(rolePlan, `${g.role_id}|${p.date}`, p.days)
+      add(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
       const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
       if (left > 0.001) {
         add(remaining, `${g.id}|${p.date}`, left)
         add(remainingTotal, g.id, left)
+        const parts = remainingParts.get(`${g.id}|${p.date}`) ?? new Map<string, number>()
+        parts.set(p.prestation_id, (parts.get(p.prestation_id) ?? 0) + left)
+        remainingParts.set(`${g.id}|${p.date}`, parts)
+        add(remainingByPresta, `${g.id}|${p.prestation_id}`, left)
       }
     }
     const rolePhasePlan = new Map<string, number>()
@@ -154,14 +175,23 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       span,
       rolePhasePlan,
       rolePhaseStaffed,
+      prestaPlan,
+      prestaStaffed,
+      personPresta,
+      remainingParts,
+      remainingByPresta,
       timeOff,
       elsewhere,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [staffing, filter, prestaById, resById, roleOfPerson, inRef])
 
-  const staffedOn = (personId: string, d: IsoDate) =>
-    [...(model.staffedParts.get(`${personId}|${d}`)?.values() ?? [])].reduce((a, b) => a + b, 0)
+  const staffedOn = (personId: string, d: IsoDate, scope: string | null = null) => {
+    const parts = model.staffedParts.get(`${personId}|${d}`)
+    return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
+  }
+  const remainingOn = (genericId: string, d: IsoDate, scope: string | null = null) =>
+    scope ? (model.remainingParts.get(`${genericId}|${d}`)?.get(scope) ?? 0) : (model.remaining.get(`${genericId}|${d}`) ?? 0)
 
   // ── Colonnes ──
   const projectDays = useMemo(
@@ -185,6 +215,28 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const genericsOf = (roleId: string) =>
     staffing.resources.filter((g) => g.role_id === roleId && (model.remainingTotal.get(g.id) ?? 0) > 0.001)
 
+  // Regroupement par prestation : prestations de la référence, dans l'ordre des phases. Dans chacune :
+  // les personnes staffées dessus ou dont le rôle y a une ligne de charge, puis le reste à pourvoir.
+  const roleOrder = new Map(settings.roles.map((r, i) => [r.role.id, i]))
+  const roleById = new Map(settings.roles.map((r) => [r.role.id, r.role]))
+  const prestaGroups = phases.flatMap((ph) =>
+    prestations
+      .filter((p) => p.phase_id === ph.id && inRef.has(p.id) && keep(p.id))
+      .map((p) => {
+        const roleIds = new Set(staffing.lines.filter((l) => l.prestation_id === p.id && l.days > 0).map((l) => l.role_id))
+        return {
+          presta: p,
+          phase: ph,
+          people: members
+            .filter((m) => model.personPresta.has(`${m.person.id}|${p.id}`) || roleIds.has(m.role_id))
+            .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || name(a).localeCompare(name(b))),
+          generics: staffing.resources
+            .filter((g) => (model.remainingByPresta.get(`${g.id}|${p.id}`) ?? 0) > 0.001)
+            .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || a.rank - b.rank),
+        }
+      }),
+  )
+
   const write = async (p: Promise<string>, onDone?: (msg: string) => void) => {
     setSaving((n) => n + 1)
     try {
@@ -199,7 +251,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     }
   }
 
-  const commit = (m: Member, d: IsoDate, raw: string) => {
+  const commit = (m: Member, d: IsoDate, raw: string, scope: string | null = null) => {
     setEditing(null)
     setEditInit(undefined)
     setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
@@ -209,9 +261,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       return
     }
     const parts = model.staffedParts.get(`${m.person.id}|${d}`)
-    const current = filter ? (parts?.get(filter) ?? 0) : staffedOn(m.person.id, d)
+    const only = scope ?? filter
+    const current = only ? (parts?.get(only) ?? 0) : staffedOn(m.person.id, d)
     if (Math.abs(current - v) < 0.001) return
-    void write(setStaffedCell(projectId, m.person.id, d, v, filter || null), (msg) => {
+    void write(setStaffedCell(projectId, m.person.id, d, v, only || null), (msg) => {
       if (!msg) return
       setLastImputation(new Map(lastImputation).set(`${m.person.id}|${d}`, msg))
       showToast(`${name(m)}, ${fmtShort(d)} : ${msg}`)
@@ -231,44 +284,67 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
 
   // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
   const rowKeys: string[] = []
-  for (const { role } of roles) {
-    if (collapsed.has(role.id)) continue
-    for (const m of members.filter((x) => x.role_id === role.id)) rowKeys.push(`p:${m.person.id}`)
-    for (const g of genericsOf(role.id)) rowKeys.push(`g:${g.id}`)
+  if (grouping === 'role') {
+    for (const { role } of roles) {
+      if (collapsed.has(role.id)) continue
+      for (const m of members.filter((x) => x.role_id === role.id)) rowKeys.push(`p:${m.person.id}`)
+      for (const g of genericsOf(role.id)) rowKeys.push(`g:${g.id}`)
+    }
+  } else {
+    for (const grp of prestaGroups) {
+      if (collapsed.has(grp.presta.id)) continue
+      for (const m of grp.people) rowKeys.push(`p:${m.person.id}@${grp.presta.id}`)
+      for (const g of grp.generics) rowKeys.push(`g:${g.id}@${grp.presta.id}`)
+    }
   }
   const colKeys = scale === 'day' ? days : (buckets?.periods.map((p) => p.key) ?? [])
   const sel = useGridSelection(rowKeys, colKeys)
+  useFitWeeks(sel.wrapRef, setWeeks)
   const dayValue = (row: string, d: IsoDate) => {
-    const id = row.slice(2)
-    if (row.startsWith('r:')) return model.rolePlan.get(`${id}|${d}`) ?? 0
-    if (row.startsWith('p:')) return staffedOn(id, d)
-    return model.remaining.get(`${id}|${d}`) ?? 0
+    const { kind, id, scope } = parseRowKey(row)
+    if (kind === 'r') return model.rolePlan.get(`${id}|${d}`) ?? 0
+    if (kind === 's') return model.prestaPlan.get(`${id}|${d}`) ?? 0
+    if (kind === 'p') return staffedOn(id, d, scope)
+    return remainingOn(id, d, scope)
   }
   const personById = new Map(members.map((m) => [m.person.id, m]))
-  const personLabel = (id: string) => (personById.get(id) ? name(personById.get(id)!) : '?')
+  const personLabel = (target: string) => {
+    const m = personById.get(target.split('@')[0])
+    return m ? name(m) : '?'
+  }
   const clip = useGridClipboard<StaffedSnapshot>(sel, {
     rows: rowKeys,
     canPaste: scale === 'day' && !!ref,
     valueOf: (row, col) => (scale === 'day' ? dayValue(row, col) : sumOver(col, (d) => dayValue(row, d))),
     parentOf: (row) => {
-      if (row.startsWith('p:')) return `r:${roleOfPerson.get(row.slice(2))}`
-      if (row.startsWith('g:')) return `r:${resById.get(row.slice(2))?.role_id}`
+      const { kind, id, scope } = parseRowKey(row)
+      if (scope && (kind === 'p' || kind === 'g')) return `s:${scope}`
+      if (kind === 'p') return `r:${roleOfPerson.get(id)}`
+      if (kind === 'g') return `r:${resById.get(id)?.role_id}`
       return undefined
     },
-    targetOf: (row) => (row.startsWith('p:') && scale === 'day' && ref ? row.slice(2) : null),
+    targetOf: (row) => {
+      const { kind, id, scope } = parseRowKey(row)
+      return kind === 'p' && scale === 'day' && ref ? (scope ? `${id}@${scope}` : id) : null
+    },
     labelOf: personLabel,
-    paste: (cells, dryRun) =>
-      pasteStaffedCells(
+    paste: (cells, dryRun) => {
+      // Par prestation, une ligne vaut pour sa prestation : on colle dans une seule à la fois.
+      const scopes = new Set(cells.map((c) => c.target.split('@')[1] ?? ''))
+      if (scopes.size > 1) return Promise.reject(new Error('Collez dans une seule prestation à la fois.'))
+      const scope = [...scopes][0] || null
+      return pasteStaffedCells(
         projectId,
-        cells.map((c) => ({ personId: c.target, date: c.date, days: c.days })),
-        filter || null,
+        cells.map((c) => ({ personId: c.target.split('@')[0], date: c.date, days: c.days })),
+        scope ?? (filter || null),
         dryRun,
-      ),
+      )
+    },
     restore: (snap) => restoreStaffedCells(projectId, snap),
     edit: (row, col, initial) => {
-      if (!row.startsWith('p:') || scale !== 'day' || !ref || holidays.has(col)) return
+      if (parseRowKey(row).kind !== 'p' || scale !== 'day' || !ref || holidays.has(col)) return
       setEditInit(initial)
-      setEditing(`${row.slice(2)}|${col}`)
+      setEditing(`${row}|${col}`)
     },
     track: async (p) => {
       setSaving((n) => n + 1)
@@ -289,6 +365,222 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   })
 
   const label = filter ? prestaById.get(filter)?.label : undefined
+
+  /** Cellules d'une ligne de groupe (rôle ou prestation) : prévu, écart au staffé. */
+  const groupCells = (planOf: (d: IsoDate) => number, staffedOf: (d: IsoDate) => number) =>
+    scale === 'day'
+      ? weeksOf(days).map((w) => {
+          const plan = w.days.reduce((t, d) => t + planOf(d), 0)
+          const st = w.days.reduce((t, d) => t + staffedOf(d), 0)
+          const gap = st - plan
+          const off = w.days.every((d) => holidays.has(d))
+          return (
+            <td
+              key={w.monday}
+              colSpan={w.days.length}
+              onMouseDown={sel.startFree}
+              className={`role-week${off ? ' holiday' : ''}${Math.abs(gap) > 0.001 ? ' bad' : ''}`}
+              title={`Semaine du ${fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
+            >
+              {plan || st ? <span className="pv">{fmtNum(plan)} j</span> : ''}
+              {Math.abs(gap) > 0.001 ? (
+                <span className={`dv ${gap > 0 ? 'up' : 'dn'}`}>
+                  {gap > 0 ? '+' : '−'}
+                  {fmtNum(Math.abs(gap))} j
+                </span>
+              ) : (
+                plan > 0 && (
+                  <span className="peq" title="Prévu = jours staffés">
+                    =
+                  </span>
+                )
+              )}
+            </td>
+          )
+        })
+      : buckets!.periods.map((p) => {
+          const plan = sumOver(p.key, planOf)
+          const st = sumOver(p.key, staffedOf)
+          const gap = st - plan
+          return (
+            <td
+              key={p.key}
+              className="role-total agg-cell"
+              title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
+            >
+              {plan || st ? fmtNum(plan) : ''}
+              {Math.abs(gap) > 0.001 && (
+                <span className={`gap ${gap > 0 ? 'over' : 'under'}`}>
+                  {gap > 0 ? '+' : '−'}
+                  {fmtNum(Math.abs(gap))}
+                </span>
+              )}
+            </td>
+          )
+        })
+
+  /** Ligne d'une personne ; `scope` : prestation du groupe (regroupement par prestation). */
+  const renderPerson = (m: Member, scope: string | null) => {
+    const rowKey = scope ? `p:${m.person.id}@${scope}` : `p:${m.person.id}`
+    return (
+      <tr key={rowKey} className="res-row person-row">
+        <th
+          className="sticky selectable"
+          title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}
+          onClick={(e) => sel.selectRow(rowKey, e)}
+        >
+          <span className="res-label">
+            {scope && <span className="role-tag">{roleById.get(m.role_id)?.code}</span>}
+            {name(m)}
+          </span>
+          {!m.person.active && <span className="chip">inactif</span>}
+          {m.other_projects.length > 0 && <span className="elsewhere-tag">+{m.other_projects.length} projet</span>}
+        </th>
+        {scale === 'day'
+          ? days.map((d) => {
+              const k = `${m.person.id}|${d}`
+              const parts = model.staffedParts.get(k)
+              const v = staffedOn(m.person.id, d, scope)
+              const off = model.timeOff.get(k) ?? 0
+              const other = model.elsewhere.get(k) ?? 0
+              const blocked = holidays.has(d) || off >= 1
+              const editable = !!ref && !holidays.has(d)
+              const tip = [
+                `${name(m)} · ${fmtShort(d)}`,
+                ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
+                model.covers.get(k)?.size
+                  ? `Remplace : ${[...model.covers.get(k)!].map((g) => resById.get(g)?.label).join(', ')}`
+                  : '',
+                off ? `Congé : ${fmtNum(off)} j` : '',
+                other ? `Autres projets : ${fmtNum(other)} j${v + other > 1 ? ' (surcharge)' : ''}` : '',
+                lastImputation.get(k) ? `Dernière saisie : ${lastImputation.get(k)}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n')
+              const cls = [
+                'cell',
+                dayClass(d),
+                v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
+                off ? 'absent' : '',
+                other ? 'elsewhere' : '',
+                v + other > 1 ? 'over' : '',
+                editable && !blocked ? 'editable' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+              if (editing === `${rowKey}|${d}`) {
+                return (
+                  <td key={d} className={cls}>
+                    <input
+                      autoFocus
+                      className="cell-input"
+                      defaultValue={
+                        editInit ?? (v ? fmtNum(v) : '')
+                      }
+                      aria-label={`${name(m)} ${fmtShort(d)}`}
+                      onBlur={(e) => e.currentTarget.dataset.done || commit(m, d, e.target.value, scope)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation()
+                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                        // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
+                        if (e.key.startsWith('Arrow')) {
+                          e.preventDefault()
+                          e.currentTarget.dataset.done = '1'
+                      commit(m, d, e.currentTarget.value, scope)
+                          sel.navKey(e)
+                        }
+                        if (e.key === 'Escape') {
+                          setEditing(null)
+                          setEditInit(undefined)
+                          sel.wrapRef.current?.focus({ preventScroll: true })
+                        }
+                      }}
+                      onFocus={(e) =>
+                        editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
+                      }
+                    />
+                  </td>
+                )
+              }
+              return (
+                <td
+                  key={d}
+                  className={`${cls}${cellSel(rowKey, d)}`}
+                  title={tip}
+                  {...cellEvents(rowKey, d)}
+                  onDoubleClick={() => editable && !blocked && setEditing(`${rowKey}|${d}`)}
+                >
+                  {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
+                </td>
+              )
+            })
+          : buckets!.periods.map((p) => {
+              const v = sumOver(p.key, (d) => staffedOn(m.person.id, d, scope))
+              return (
+                <td
+                  key={p.key}
+                  className={`cell agg-cell${cellSel(rowKey, p.key)}`}
+                  {...cellEvents(rowKey, p.key)}
+                >
+                  {v ? fmtNum(v) : ''}
+                </td>
+              )
+            })}
+      </tr>
+    )
+  }
+
+  /** Ligne « à pourvoir » d'une ressource générique ; `scope` : prestation du groupe. */
+  const renderGeneric = (g: StaffingData['resources'][number], scope: string | null, canAssign: boolean) => {
+    const rowKey = scope ? `g:${g.id}@${scope}` : `g:${g.id}`
+                      const sp = model.span.get(g.id)
+    return (
+      <tr key={rowKey} className="res-row generic-row">
+        <th
+          className="sticky selectable"
+          onClick={(e) => (e.target as HTMLElement).tagName !== 'BUTTON' && sel.selectRow(rowKey, e)}
+          title={sp ? `Arrivée ${fmtShort(sp.first)} · sortie ${fmtShort(sp.last)} (plan V${ref?.number})` : undefined}
+        >
+          <span className="res-label">
+            {scope && <span className="role-tag">{roleById.get(g.role_id)?.code}</span>}
+            {g.label}
+          </span>
+          <span className="muted"> à pourvoir {fmtNum((scope ? model.remainingByPresta.get(`${g.id}|${scope}`) : model.remainingTotal.get(g.id)) ?? 0)} j</span>{' '}
+          {canAssign && (
+            <button type="button" className="btn ghost small" onClick={() => openAssign(g.id)}>
+              Affecter…
+            </button>
+          )}
+        </th>
+        {scale === 'day'
+          ? days.map((d) => {
+              const v = remainingOn(g.id, d, scope)
+              return (
+                <td
+                  key={d}
+                  className={`cell todo ${dayClass(d)}${cellSel(rowKey, d)}`}
+                  {...cellEvents(rowKey, d)}
+                  title={v ? `${g.label} · ${fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined}
+                >
+                  {v > 0 ? fmtNum(v) : ''}
+                </td>
+              )
+            })
+          : buckets!.periods.map((p) => {
+              const v = sumOver(p.key, (d) => remainingOn(g.id, d, scope))
+              return (
+                <td
+                  key={p.key}
+                  className={`cell todo agg-cell${cellSel(rowKey, p.key)}`}
+                  {...cellEvents(rowKey, p.key)}
+                >
+                  {v ? fmtNum(v) : ''}
+                </td>
+              )
+            })}
+      </tr>
+    )
+  }
   const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
   const colCount = scale === 'day' ? days.length : (buckets?.periods.length ?? 0)
 
@@ -334,6 +626,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           <span className="muted">Lecture seule : totaux de jours par {scale === 'phase' ? 'phase' : scale}. Cliquer une colonne l'ouvre au jour.</span>
         )}
         <div className="form-row" style={{ gap: 6 }}>
+          <GroupingToggle value={grouping} onChange={setGrouping} />
           <label className="inline">
             Prestation
             <select className="field boxed" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
@@ -438,7 +731,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
             </thead>
           )}
           <tbody>
-            {roles.map(({ role }) => {
+            {grouping === 'role' && roles.map(({ role }) => {
               const allPeople = members.filter((m) => m.role_id === role.id)
               const folded = collapsed.has(role.id)
               const people = folded ? [] : allPeople
@@ -483,206 +776,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       />
                       </span>
                     </th>
-                    {scale === 'day'
-                      ? weeksOf(days).map((w) => {
-                          const plan = w.days.reduce((t, d) => t + (model.rolePlan.get(`${role.id}|${d}`) ?? 0), 0)
-                          const st = w.days.reduce((t, d) => t + (model.roleStaffed.get(`${role.id}|${d}`) ?? 0), 0)
-                          const gap = st - plan
-                          const off = w.days.every((d) => holidays.has(d))
-                          return (
-                            <td
-                              key={w.monday}
-                              colSpan={w.days.length}
-                              onMouseDown={sel.startFree}
-                              className={`role-week${off ? ' holiday' : ''}${Math.abs(gap) > 0.001 ? ' bad' : ''}`}
-                              title={`Semaine du ${fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
-                            >
-                              {plan || st ? <span className="pv">{fmtNum(plan)} j</span> : ''}
-                              {Math.abs(gap) > 0.001 ? (
-                                <span className={`dv ${gap > 0 ? 'up' : 'dn'}`}>
-                                  {gap > 0 ? '+' : '−'}
-                                  {fmtNum(Math.abs(gap))} j
-                                </span>
-                              ) : (
-                                plan > 0 && (
-                                  <span className="peq" title="Prévu = jours staffés">
-                                    =
-                                  </span>
-                                )
-                              )}
-                            </td>
-                          )
-                        })
-                      : buckets!.periods.map((p) => {
-                          const plan = sumOver(p.key, (d) => model.rolePlan.get(`${role.id}|${d}`) ?? 0)
-                          const st = sumOver(p.key, (d) => model.roleStaffed.get(`${role.id}|${d}`) ?? 0)
-                          const gap = st - plan
-                          return (
-                            <td
-                              key={p.key}
-                              className="role-total agg-cell"
-                              title={`Plan ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
-                            >
-                              {plan || st ? fmtNum(plan) : ''}
-                              {Math.abs(gap) > 0.001 && (
-                                <span className={`gap ${gap > 0 ? 'over' : 'under'}`}>
-                                  {gap > 0 ? '+' : '−'}
-                                  {fmtNum(Math.abs(gap))}
-                                </span>
-                              )}
-                            </td>
-                          )
-                        })}
+                    {groupCells((d) => model.rolePlan.get(`${role.id}|${d}`) ?? 0, (d) => model.roleStaffed.get(`${role.id}|${d}`) ?? 0)}
                   </tr>
-                  {people.map((m) => (
-                    <tr key={m.person.id} className="res-row person-row">
-                      <th
-                        className="sticky selectable"
-                        title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}
-                        onClick={(e) => sel.selectRow(`p:${m.person.id}`, e)}
-                      >
-                        <span className="res-label">{name(m)}</span>
-                        {!m.person.active && <span className="chip">inactif</span>}
-                        {m.other_projects.length > 0 && <span className="elsewhere-tag">+{m.other_projects.length} projet</span>}
-                      </th>
-                      {scale === 'day'
-                        ? days.map((d) => {
-                            const k = `${m.person.id}|${d}`
-                            const parts = model.staffedParts.get(k)
-                            const v = staffedOn(m.person.id, d)
-                            const off = model.timeOff.get(k) ?? 0
-                            const other = model.elsewhere.get(k) ?? 0
-                            const blocked = holidays.has(d) || off >= 1
-                            const editable = !!ref && !holidays.has(d)
-                            const tip = [
-                              `${name(m)} · ${fmtShort(d)}`,
-                              ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
-                              model.covers.get(k)?.size
-                                ? `Remplace : ${[...model.covers.get(k)!].map((g) => resById.get(g)?.label).join(', ')}`
-                                : '',
-                              off ? `Congé : ${fmtNum(off)} j` : '',
-                              other ? `Autres projets : ${fmtNum(other)} j${v + other > 1 ? ' (surcharge)' : ''}` : '',
-                              lastImputation.get(k) ? `Dernière saisie : ${lastImputation.get(k)}` : '',
-                            ]
-                              .filter(Boolean)
-                              .join('\n')
-                            const cls = [
-                              'cell',
-                              dayClass(d),
-                              v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
-                              off ? 'absent' : '',
-                              other ? 'elsewhere' : '',
-                              v + other > 1 ? 'over' : '',
-                              editable && !blocked ? 'editable' : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' ')
-                            if (editing === k) {
-                              return (
-                                <td key={d} className={cls}>
-                                  <input
-                                    autoFocus
-                                    className="cell-input"
-                                    defaultValue={
-                                      editInit ?? ((filter ? parts?.get(filter) : v) ? fmtNum(filter ? (parts?.get(filter) ?? 0) : v) : '')
-                                    }
-                                    aria-label={`${name(m)} ${fmtShort(d)}`}
-                                    onBlur={(e) => e.currentTarget.dataset.done || commit(m, d, e.target.value)}
-                                    onKeyDown={(e) => {
-                                      e.stopPropagation()
-                                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                                      // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
-                                      if (e.key.startsWith('Arrow')) {
-                                        e.preventDefault()
-                                        e.currentTarget.dataset.done = '1'
-                                    commit(m, d, e.currentTarget.value)
-                                        sel.navKey(e)
-                                      }
-                                      if (e.key === 'Escape') {
-                                        setEditing(null)
-                                        setEditInit(undefined)
-                                        sel.wrapRef.current?.focus({ preventScroll: true })
-                                      }
-                                    }}
-                                    onFocus={(e) =>
-                                      editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
-                                    }
-                                  />
-                                </td>
-                              )
-                            }
-                            return (
-                              <td
-                                key={d}
-                                className={`${cls}${cellSel(`p:${m.person.id}`, d)}`}
-                                title={tip}
-                                {...cellEvents(`p:${m.person.id}`, d)}
-                                onDoubleClick={() => editable && !blocked && setEditing(k)}
-                              >
-                                {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
-                              </td>
-                            )
-                          })
-                        : buckets!.periods.map((p) => {
-                            const v = sumOver(p.key, (d) => staffedOn(m.person.id, d))
-                            return (
-                              <td
-                                key={p.key}
-                                className={`cell agg-cell${cellSel(`p:${m.person.id}`, p.key)}`}
-                                {...cellEvents(`p:${m.person.id}`, p.key)}
-                              >
-                                {v ? fmtNum(v) : ''}
-                              </td>
-                            )
-                          })}
-                    </tr>
-                  ))}
-                  {generics.map((g) => {
-                    const sp = model.span.get(g.id)
-                    return (
-                      <tr key={g.id} className="res-row generic-row">
-                        <th
-                          className="sticky selectable"
-                          onClick={(e) => (e.target as HTMLElement).tagName !== 'BUTTON' && sel.selectRow(`g:${g.id}`, e)}
-                          title={sp ? `Arrivée ${fmtShort(sp.first)} · sortie ${fmtShort(sp.last)} (plan V${ref?.number})` : undefined}
-                        >
-                          <span className="res-label">{g.label}</span>
-                          <span className="muted"> à pourvoir {fmtNum(model.remainingTotal.get(g.id) ?? 0)} j</span>{' '}
-                          {people.some((m) => m.person.active) && (
-                            <button type="button" className="btn ghost small" onClick={() => openAssign(g.id)}>
-                              Affecter…
-                            </button>
-                          )}
-                        </th>
-                        {scale === 'day'
-                          ? days.map((d) => {
-                              const v = model.remaining.get(`${g.id}|${d}`) ?? 0
-                              return (
-                                <td
-                                  key={d}
-                                  className={`cell todo ${dayClass(d)}${cellSel(`g:${g.id}`, d)}`}
-                                  {...cellEvents(`g:${g.id}`, d)}
-                                  title={v ? `${g.label} · ${fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined}
-                                >
-                                  {v > 0 ? fmtNum(v) : ''}
-                                </td>
-                              )
-                            })
-                          : buckets!.periods.map((p) => {
-                              const v = sumOver(p.key, (d) => model.remaining.get(`${g.id}|${d}`) ?? 0)
-                              return (
-                                <td
-                                  key={p.key}
-                                  className={`cell todo agg-cell${cellSel(`g:${g.id}`, p.key)}`}
-                                  {...cellEvents(`g:${g.id}`, p.key)}
-                                >
-                                  {v ? fmtNum(v) : ''}
-                                </td>
-                              )
-                            })}
-                      </tr>
-                    )
-                  })}
+                  {people.map((m) => renderPerson(m, null))}
+                  {generics.map((g) => renderGeneric(g, null, people.some((m) => m.person.active)))}
                   {!folded && people.length === 0 && (
                     <tr className="res-row">
                       <th className="sticky muted">Aucun membre de ce rôle</th>
@@ -694,6 +791,49 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 </Fragment>
               )
             })}
+            {grouping === 'prestation' &&
+              prestaGroups.map((grp) => {
+                const folded = collapsed.has(grp.presta.id)
+                const id = grp.presta.id
+                return (
+                  <Fragment key={id}>
+                    <tr className="role-row presta-group">
+                      <th className="sticky" title="Plan de charge de la version de référence pour cette prestation (lecture seule)">
+                        <span className="role-head">
+                          <button
+                            type="button"
+                            className={`role-fold${folded ? ' folded' : ''}`}
+                            title={folded ? 'Déplier' : 'Replier'}
+                            aria-expanded={!folded}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleRole(id)
+                            }}
+                          >
+                            ▾
+                          </button>
+                          <span className="role-name" title={`${grp.presta.label} · ${grp.phase.name}`}>
+                            <strong>{grp.presta.label}</strong> <span className="muted">{grp.phase.name}</span>
+                          </span>
+                          <small className="role-count">{grp.people.length ? `${grp.people.length} pers.` : 'Personne'}</small>
+                        </span>
+                      </th>
+                      {groupCells((d) => model.prestaPlan.get(`${id}|${d}`) ?? 0, (d) => model.prestaStaffed.get(`${id}|${d}`) ?? 0)}
+                    </tr>
+                    {!folded && grp.people.map((m) => renderPerson(m, id))}
+                    {!folded &&
+                      grp.generics.map((g) =>
+                        renderGeneric(g, id, members.some((m) => m.role_id === g.role_id && m.person.active)),
+                      )}
+                    {!folded && grp.people.length === 0 && grp.generics.length === 0 && (
+                      <tr className="res-row">
+                        <th className="sticky muted">Personne sur cette prestation</th>
+                        <td colSpan={colCount} className="muted" />
+                      </tr>
+                    )}
+                  </Fragment>
+                )
+              })}
           </tbody>
         </table>
       </div>
@@ -719,7 +859,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         </span>
         <span className="muted">
           {scale === 'day'
-            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1). Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.'
+            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Retour arrière retire 0,25 j, Suppr remet à 0. Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.'
             : 'Écart au plan : + staffé en trop, − manquant.'}
         </span>
       </div>

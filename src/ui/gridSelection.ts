@@ -9,6 +9,7 @@ import { mondayOf, type IsoDate } from '../domain/dates'
 import {
   coversWholeWeeks,
   describeUnplaced,
+  eraseWrites,
   makeBlock,
   planPaste,
   planRepeat,
@@ -323,12 +324,12 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
   }
 
   /** Écrit des cellules (indices de ligne) ; garde l'instantané pour Ctrl + Z. */
-  const apply = async (writes: CellValue[]) => {
+  const apply = async (writes: CellValue[], nothing = 'Rien à coller sur ces lignes (non modifiables).') => {
     const cells = writes
       .map((w) => ({ target: a.targetOf(a.rows[w.row]), date: w.date, days: w.value }))
       .filter((c): c is { target: string; date: IsoDate; days: number } => c.target !== null)
     if (cells.length === 0) {
-      showToast('Rien à coller sur ces lignes (non modifiables).', 'error')
+      showToast(nothing, 'error')
       return
     }
     try {
@@ -379,13 +380,25 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
     await apply(planPaste(block, { row: a.rows.indexOf(sel.active.row), date: sel.active.col }, a.rows.length, dest))
   }
 
+  /** Retour arrière : − 0,25 j par cellule sélectionnée ; Suppr : remise à 0. */
+  const erase = async (mode: 'step' | 'clear') => {
+    if (!a.canPaste) return showToast('La saisie se fait à l’échelle Jour, sur un calendrier modifiable.', 'error')
+    const cells = sel
+      .cells()
+      .filter((c) => a.rows.includes(c.row) && a.targetOf(c.row) !== null)
+      .map((c) => ({ row: a.rows.indexOf(c.row), date: c.col, value: a.valueOf(c.row, c.col) }))
+    const writes = eraseWrites(cells, mode)
+    if (cells.length > 0 && writes.length === 0) return
+    await apply(writes, 'Rien à effacer sur ces lignes (non modifiables).')
+  }
+
   const undoLast = async () => {
     const last = undo[undo.length - 1]
     if (last === undefined) return showToast('Rien à annuler.')
     try {
       await a.track(a.restore(last))
       setUndo((u) => u.slice(0, -1))
-      showToast('Collage annulé.')
+      showToast('Dernière modification annulée.')
     } catch (e) {
       showToast(friendlyError(e), 'error')
     }
@@ -408,6 +421,9 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
       sel.selectWholeRows()
     } else if (sel.navKey(e)) {
       e.preventDefault()
+    } else if (sel.active && !mod && (e.key === 'Backspace' || e.key === 'Delete')) {
+      e.preventDefault()
+      void erase(e.key === 'Delete' ? 'clear' : 'step')
     } else if (sel.active && (e.key === 'Enter' || e.key === 'F2')) {
       e.preventDefault()
       a.edit(sel.active.row, sel.active.col)

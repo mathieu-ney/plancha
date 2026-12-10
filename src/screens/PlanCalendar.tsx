@@ -5,6 +5,7 @@ import {
   restorePlannedCells,
   setGenericAbsence,
   setPlannedCell,
+  setLoadLineStrategy,
   spreadPending,
   spreadPhaseRole,
   STRATEGIES,
@@ -14,14 +15,24 @@ import {
   type PlanVersion,
   type PrestationInfo,
   type ProjectSettings,
+  type Strategy,
 } from '../data'
 import { spreadAbsence } from '../domain/allocation'
 import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
 import { workingDays } from '../domain/holidays'
 import type { VersionContent } from '../domain/planTable'
+import { isEditable } from '../domain/versionLock'
 import { act, confirmAction, parseNum, showToast } from '../ui/actions'
-import { CalendarHead, CalendarNav } from '../ui/calendar'
-import { dayClass as dayClassOf, defaultRepeatUntil, fmtNum, useCalendarWindow } from '../ui/calendarUtils'
+import { CalendarHead, CalendarNav, GroupingToggle } from '../ui/calendar'
+import {
+  dayClass as dayClassOf,
+  defaultRepeatUntil,
+  fmtNum,
+  parseRowKey,
+  useCalendarWindow,
+  useFitWeeks,
+  useGrouping,
+} from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
 import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
@@ -40,10 +51,11 @@ type Props = {
 
 /** Plan de charge — vue Calendrier : ressources génériques par rôle, jour par jour (SPEC §4.2, §5). */
 export function PlanCalendar({ settings, version, prestations, content, cal, compare, holidays }: Props) {
-  const editable = version.status === 'draft'
+  const editable = isEditable(version.edit_state)
   const { project, phases } = settings
-  const { setStart, days, today, start } = useCalendarWindow(project)
+  const { setStart, days, today, start, setWeeks } = useCalendarWindow(project)
   const [filter, setFilter] = useState<string>('')
+  const [grouping, setGrouping] = useGrouping()
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
@@ -110,13 +122,14 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
     return out
   }, [days])
+  // Clés : rôle|lundi (regroupement par rôle) ou prestation|lundi (par prestation).
   const weekTotals = (data: PlanCalendarData) => {
     const roleOf = new Map(data.resources.map((r) => [r.id, r.role_id]))
     const inWindow = new Set(days)
     const m = new Map<string, number>()
     for (const l of data.loads) {
       if ((filter && l.prestation_id !== filter) || !inWindow.has(l.date)) continue
-      const k = `${roleOf.get(l.generic_resource_id)}|${mondayOf(l.date)}`
+      const k = `${grouping === 'role' ? roleOf.get(l.generic_resource_id) : l.prestation_id}|${mondayOf(l.date)}`
       m.set(k, (m.get(k) ?? 0) + l.days)
     }
     return m
@@ -142,7 +155,24 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     (r) => [...pairs.lines.keys()].some((k) => k.endsWith(`|${r.role.id}`)) || visibleResources(r.role.id).length > 0,
   )
 
-  const commit = async (res: GenericResource, date: IsoDate, raw: string) => {
+  // Regroupement par prestation : prestations de la version, dans l'ordre des phases ; dans chacune,
+  // les ressources génériques qui y portent de la charge, rangées par rôle.
+  const roleOrder = new Map(settings.roles.map((r, i) => [r.role.id, i]))
+  const roleById = new Map(settings.roles.map((r) => [r.role.id, r.role]))
+  const prestaGroups = phases.flatMap((ph) =>
+    prestations
+      .filter((p) => p.phase_id === ph.id && content.budgets.has(p.id) && (!filter || p.id === filter))
+      .map((p) => ({
+        presta: p,
+        phase: ph,
+        days: [...content.lines].filter(([k]) => k.startsWith(`${p.id}|`)).reduce((t, [, d]) => t + d, 0),
+        resources: cal.resources
+          .filter((r) => cal.loads.some((l) => l.generic_resource_id === r.id && l.prestation_id === p.id))
+          .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || a.rank - b.rank),
+      })),
+  )
+
+  const commit = async (res: GenericResource, date: IsoDate, raw: string, scope: string | null = null) => {
     setEditing(null)
     setEditInit(undefined)
     setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
@@ -152,7 +182,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       return
     }
     try {
-      const msg = await setPlannedCell(version.id, res.id, date, v, filter || null)
+      const msg = await setPlannedCell(version.id, res.id, date, v, scope ?? (filter || null))
       if (msg) {
         setLastImputation(new Map(lastImputation).set(`${res.id}|${date}`, msg))
         showToast(`${res.label}, ${fmtShort(date)} : ${msg}`)
@@ -177,33 +207,58 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
 
   // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
   const rowKeys: string[] = []
-  for (const { role } of roles) {
-    if (!collapsed.has(role.id)) for (const r of visibleResources(role.id)) rowKeys.push(`g:${r.id}`)
+  if (grouping === 'role') {
+    for (const { role } of roles) {
+      if (!collapsed.has(role.id)) for (const r of visibleResources(role.id)) rowKeys.push(`g:${r.id}`)
+    }
+  } else {
+    for (const g of prestaGroups) {
+      if (!collapsed.has(g.presta.id)) for (const r of g.resources) rowKeys.push(`g:${r.id}@${g.presta.id}`)
+    }
   }
   const sel = useGridSelection(rowKeys, days)
-  const cellValue = (resId: string, d: IsoDate) => [...(cells.get(`${resId}|${d}`)?.values() ?? [])].reduce((a, b) => a + b, 0)
+  useFitWeeks(sel.wrapRef, setWeeks)
+  const cellValue = (resId: string, d: IsoDate, scope: string | null = null) => {
+    const parts = cells.get(`${resId}|${d}`)
+    return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
+  }
+  const resLabel = (target: string) => resById.get(target.split('@')[0])?.label ?? '?'
   const clip = useGridClipboard<PlannedSnapshot>(sel, {
     rows: rowKeys,
     canPaste: editable,
-    valueOf: (row, d) =>
-      row.startsWith('g:')
-        ? cellValue(row.slice(2), d)
-        : visibleResources(row.slice(2)).reduce((t, r) => t + cellValue(r.id, d), 0),
-    parentOf: (row) => (row.startsWith('g:') ? `r:${resById.get(row.slice(2))?.role_id}` : undefined),
-    targetOf: (row) => (row.startsWith('g:') && editable ? row.slice(2) : null),
-    labelOf: (id) => resById.get(id)?.label ?? '?',
-    paste: (list, dryRun) =>
-      pastePlannedCells(
+    valueOf: (row, d) => {
+      const r = parseRowKey(row)
+      if (r.kind === 'g') return cellValue(r.id, d, r.scope)
+      if (r.kind === 's') return cal.resources.reduce((t, x) => t + cellValue(x.id, d, r.id), 0)
+      return visibleResources(r.id).reduce((t, x) => t + cellValue(x.id, d), 0)
+    },
+    parentOf: (row) => {
+      const r = parseRowKey(row)
+      if (r.kind !== 'g') return undefined
+      return r.scope ? `s:${r.scope}` : `r:${resById.get(r.id)?.role_id}`
+    },
+    targetOf: (row) => {
+      const r = parseRowKey(row)
+      return r.kind === 'g' && editable ? (r.scope ? `${r.id}@${r.scope}` : r.id) : null
+    },
+    labelOf: resLabel,
+    paste: (list, dryRun) => {
+      // Par prestation, une ligne vaut pour sa prestation : on colle dans une seule à la fois.
+      const scopes = new Set(list.map((c) => c.target.split('@')[1] ?? ''))
+      if (scopes.size > 1) return Promise.reject(new Error('Collez dans une seule prestation à la fois.'))
+      const scope = [...scopes][0] || null
+      return pastePlannedCells(
         version.id,
-        list.map((c) => ({ resourceId: c.target, date: c.date, days: c.days })),
-        filter || null,
+        list.map((c) => ({ resourceId: c.target.split('@')[0], date: c.date, days: c.days })),
+        scope ?? (filter || null),
         dryRun,
-      ),
+      )
+    },
     restore: (snap) => restorePlannedCells(version.id, snap),
     edit: (row, d, initial) => {
-      if (!row.startsWith('g:') || !editable || holidays.has(d)) return
+      if (parseRowKey(row).kind !== 'g' || !editable || holidays.has(d)) return
       setEditInit(initial)
-      setEditing(`${row.slice(2)}|${d}`)
+      setEditing(`${row}|${d}`)
     },
     track: (p) => p,
   })
@@ -218,11 +273,145 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
 
   const label = filter ? prestaById.get(filter)?.label : undefined
 
+  /** Cellules de la ligne de groupe : charge par semaine (rôle ou prestation), écart à la version comparée. */
+  const weekCells = (id: string) =>
+    weeks.map((w) => {
+      const t = roleWeek.get(`${id}|${w.monday}`) ?? 0
+      const before = compareWeek?.get(`${id}|${w.monday}`) ?? 0
+      const delta = compareWeek ? t - before : 0
+      const off = w.days.every((d) => holidays.has(d))
+      const partial = w.days.length < 5 ? ` · ${w.days.length} j affiché${w.days.length > 1 ? 's' : ''}` : ''
+      return (
+        <td
+          key={w.monday}
+          colSpan={w.days.length}
+          onMouseDown={sel.startFree}
+          className={`role-week${off ? ' holiday' : ''}`}
+          title={`Semaine du ${fmtShort(w.monday)}${partial} : ${fmtNum(t)} j${compare ? ` (V${compare.number} : ${fmtNum(before)} j)` : ''}`}
+        >
+          {t ? <span className="pv">{fmtNum(t)} j</span> : ''}
+          {Math.abs(delta) > 0.001 && (
+            <span className={`dv ${delta > 0 ? 'up' : 'dn'}`}>
+              {delta > 0 ? '+' : '−'}
+              {fmtNum(Math.abs(delta))} vs V{compare?.number}
+            </span>
+          )}
+        </td>
+      )
+    })
+
+  /** Ligne d'une ressource générique ; `scope` : prestation du groupe (regroupement par prestation). */
+  const renderResource = (res: GenericResource, scope: string | null) => {
+    const rowKey = scope ? `g:${res.id}@${scope}` : `g:${res.id}`
+    return (
+      <tr key={rowKey} className="res-row">
+        <th
+          className="sticky selectable"
+          onClick={(e) => (e.target as HTMLElement).closest('input') === null && sel.selectRow(rowKey, e)}
+        >
+          <span className="res-label">
+            {scope && <span className="role-tag">{roleById.get(res.role_id)?.code}</span>}
+            {res.label}
+          </span>
+          {editable ? (
+            <span className="absence" title="Jours d'absence de la ressource générique, répartis sur la période du projet">
+              abs.
+              <Field
+                value={res.absence_days ? fmtNum(res.absence_days) : ''}
+                placeholder="0"
+                width={42}
+                className="num"
+                ariaLabel={`Absences ${res.label}`}
+                validate={(v) =>
+                  v.trim() === '' || (parseNum(v) >= 0 && parseNum(v) * 4 === Math.trunc(parseNum(v) * 4))
+                    ? null
+                    : 'Jours au pas de 0,25 j.'
+                }
+                onCommit={(v) => act(setGenericAbsence(res.id, v.trim() ? parseNum(v) : 0))}
+              />
+              j
+            </span>
+          ) : (
+            res.absence_days > 0 && <span className="muted"> · abs. {fmtNum(res.absence_days)} j</span>
+          )}
+        </th>
+        {days.map((d) => {
+          const k = `${res.id}|${d}`
+          const parts = cells.get(k)
+          const v = cellValue(res.id, d, scope)
+          const absent = absences.get(res.id)?.get(d)
+          const tip = [
+            `${res.label} · ${fmtShort(d)}`,
+            ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
+            absent ? `Absence : ${fmtNum(absent)} j` : '',
+            lastImputation.get(k) ? `Dernière retouche : ${lastImputation.get(k)}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+          const blocked = holidays.has(d)
+          const cls = [
+            'cell',
+            dayClass(d),
+            v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
+            absent ? 'absent' : '',
+            editable && !blocked ? 'editable' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')
+          if (editing === `${rowKey}|${d}`) {
+            return (
+              <td key={d} className={cls}>
+                <input
+                  autoFocus
+                  className="cell-input"
+                  defaultValue={editInit ?? (v ? fmtNum(v) : '')}
+                  aria-label={`${res.label} ${fmtShort(d)}`}
+                  onBlur={(e) => e.currentTarget.dataset.done || commit(res, d, e.target.value, scope)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation()
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                    // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
+                    if (e.key.startsWith('Arrow')) {
+                      e.preventDefault()
+                      e.currentTarget.dataset.done = '1'
+                      commit(res, d, e.currentTarget.value, scope)
+                      sel.navKey(e)
+                    }
+                    if (e.key === 'Escape') {
+                      setEditing(null)
+                      setEditInit(undefined)
+                      sel.wrapRef.current?.focus({ preventScroll: true })
+                    }
+                  }}
+                  onFocus={(e) =>
+                    editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
+                  }
+                />
+              </td>
+            )
+          }
+          return (
+            <td
+              key={d}
+              className={`${cls}${cellSel(rowKey, d)}`}
+              title={tip}
+              {...cellEvents(rowKey, d)}
+              onDoubleClick={() => editable && !blocked && setEditing(`${rowKey}|${d}`)}
+            >
+              {v > 0 ? fmtNum(v) : blocked ? '' : <span className="dot">·</span>}
+            </td>
+          )
+        })}
+      </tr>
+    )
+  }
+
   return (
     <div className="stack">
       <div className="cal-toolbar">
         <CalendarNav start={start} setStart={setStart} days={days} phases={phases} />
         <div className="form-row" style={{ gap: 6 }}>
+          <GroupingToggle value={grouping} onChange={setGrouping} />
           <label className="inline">
             Prestation
             <select className="field boxed" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
@@ -259,7 +448,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
             onRangeClick={(period, e) => sel.selectCols(period, e)}
           />
           <tbody>
-            {roles.map(({ role, strategy }) => {
+            {grouping === 'role' && roles.map(({ role, strategy }) => {
               const folded = collapsed.has(role.id)
               const resources = folded ? [] : visibleResources(role.id)
               const rolePhases = phases.filter((ph) => pairs.lines.has(`${ph.id}|${role.id}`))
@@ -291,10 +480,19 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                               status: status(ph.id, role.id)?.status,
                               line: pairs.lines.get(k) ?? 0,
                               planned: pairs.planned.get(k) ?? 0,
+                              lines: prestations
+                                .filter((p) => p.phase_id === ph.id && content.budgets.has(p.id) && content.lines.has(`${p.id}|${role.id}`))
+                                .map((p) => ({
+                                  prestationId: p.id,
+                                  label: p.label,
+                                  days: content.lines.get(`${p.id}|${role.id}`) ?? 0,
+                                  chosen: content.strategies?.get(`${p.id}|${role.id}`) ?? null,
+                                })),
                             }
                           })}
-                          strategy={STRATEGIES.find((s) => s.value === strategy)?.label}
+                          roleStrategy={strategy}
                           editable={editable}
+                          onStrategy={(prestationId, s) => act(setLoadLineStrategy(version.id, prestationId, role.id, s))}
                           onGo={(ph) => setStart(mondayOf(ph.start_date))}
                           onSpread={(ph, planned, st) => {
                             if (
@@ -312,130 +510,9 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                         />
                       </span>
                     </th>
-                    {weeks.map((w) => {
-                      const t = roleWeek.get(`${role.id}|${w.monday}`) ?? 0
-                      const before = compareWeek?.get(`${role.id}|${w.monday}`) ?? 0
-                      const delta = compareWeek ? t - before : 0
-                      const off = w.days.every((d) => holidays.has(d))
-                      const partial = w.days.length < 5 ? ` · ${w.days.length} j affiché${w.days.length > 1 ? 's' : ''}` : ''
-                      return (
-                        <td
-                          key={w.monday}
-                          colSpan={w.days.length}
-                          onMouseDown={sel.startFree}
-                          className={`role-week${off ? ' holiday' : ''}`}
-                          title={`Semaine du ${fmtShort(w.monday)}${partial} : ${fmtNum(t)} j${compare ? ` (V${compare.number} : ${fmtNum(before)} j)` : ''}`}
-                        >
-                          {t ? <span className="pv">{fmtNum(t)} j</span> : ''}
-                          {Math.abs(delta) > 0.001 && (
-                            <span className={`dv ${delta > 0 ? 'up' : 'dn'}`}>
-                              {delta > 0 ? '+' : '−'}
-                              {fmtNum(Math.abs(delta))} vs V{compare?.number}
-                            </span>
-                          )}
-                        </td>
-                      )
-                    })}
+                    {weekCells(role.id)}
                   </tr>
-                  {resources.map((res) => (
-                    <tr key={res.id} className="res-row">
-                      <th
-                        className="sticky selectable"
-                        onClick={(e) => (e.target as HTMLElement).closest('input') === null && sel.selectRow(`g:${res.id}`, e)}
-                      >
-                        <span className="res-label">{res.label}</span>
-                        {editable ? (
-                          <span className="absence" title="Jours d'absence de la ressource générique, répartis sur la période du projet">
-                            abs.
-                            <Field
-                              value={res.absence_days ? fmtNum(res.absence_days) : ''}
-                              placeholder="0"
-                              width={42}
-                              className="num"
-                              ariaLabel={`Absences ${res.label}`}
-                              validate={(v) =>
-                                v.trim() === '' || (parseNum(v) >= 0 && parseNum(v) * 4 === Math.trunc(parseNum(v) * 4))
-                                  ? null
-                                  : 'Jours au pas de 0,25 j.'
-                              }
-                              onCommit={(v) => act(setGenericAbsence(res.id, v.trim() ? parseNum(v) : 0))}
-                            />
-                            j
-                          </span>
-                        ) : (
-                          res.absence_days > 0 && <span className="muted"> · abs. {fmtNum(res.absence_days)} j</span>
-                        )}
-                      </th>
-                      {days.map((d) => {
-                        const k = `${res.id}|${d}`
-                        const parts = cells.get(k)
-                        let v = 0
-                        for (const x of parts?.values() ?? []) v += x
-                        const absent = absences.get(res.id)?.get(d)
-                        const tip = [
-                          `${res.label} · ${fmtShort(d)}`,
-                          ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
-                          absent ? `Absence : ${fmtNum(absent)} j` : '',
-                          lastImputation.get(k) ? `Dernière retouche : ${lastImputation.get(k)}` : '',
-                        ]
-                          .filter(Boolean)
-                          .join('\n')
-                        const blocked = holidays.has(d)
-                        const cls = [
-                          'cell',
-                          dayClass(d),
-                          v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
-                          absent ? 'absent' : '',
-                          editable && !blocked ? 'editable' : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' ')
-                        if (editing === k) {
-                          return (
-                            <td key={d} className={cls}>
-                              <input
-                                autoFocus
-                                className="cell-input"
-                                defaultValue={editInit ?? (v ? fmtNum(v) : '')}
-                                aria-label={`${res.label} ${fmtShort(d)}`}
-                                onBlur={(e) => e.currentTarget.dataset.done || commit(res, d, e.target.value)}
-                                onKeyDown={(e) => {
-                                  e.stopPropagation()
-                                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                                  // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
-                                  if (e.key.startsWith('Arrow')) {
-                                    e.preventDefault()
-                                    e.currentTarget.dataset.done = '1'
-                                    commit(res, d, e.currentTarget.value)
-                                    sel.navKey(e)
-                                  }
-                                  if (e.key === 'Escape') {
-                                    setEditing(null)
-                                    setEditInit(undefined)
-                                    sel.wrapRef.current?.focus({ preventScroll: true })
-                                  }
-                                }}
-                                onFocus={(e) =>
-                                  editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
-                                }
-                              />
-                            </td>
-                          )
-                        }
-                        return (
-                          <td
-                            key={d}
-                            className={`${cls}${cellSel(`g:${res.id}`, d)}`}
-                            title={tip}
-                            {...cellEvents(`g:${res.id}`, d)}
-                            onDoubleClick={() => editable && !blocked && setEditing(k)}
-                          >
-                            {v > 0 ? fmtNum(v) : blocked ? '' : <span className="dot">·</span>}
-                          </td>
-                        )
-                      })}
-                    </tr>
-                  ))}
+                  {resources.map((res) => renderResource(res, null))}
                   {resources.length === 0 && (
                     <tr className="res-row">
                       <th className="sticky muted">Aucune ressource générique</th>
@@ -447,13 +524,53 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                 </Fragment>
               )
             })}
+            {grouping === 'prestation' &&
+              prestaGroups.map((g) => {
+                const folded = collapsed.has(g.presta.id)
+                return (
+                  <Fragment key={g.presta.id}>
+                    <tr className="role-row presta-group">
+                      <th className="sticky">
+                        <span className="role-head">
+                          <button
+                            type="button"
+                            className={`role-fold${folded ? ' folded' : ''}`}
+                            title={folded ? 'Déplier' : 'Replier'}
+                            aria-expanded={!folded}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleRole(g.presta.id)
+                            }}
+                          >
+                            ▾
+                          </button>
+                          <span className="role-name" title={`${g.presta.label} · ${g.phase.name}`}>
+                            <strong>{g.presta.label}</strong> <span className="muted">{g.phase.name}</span>
+                          </span>
+                          <small className="role-count">{fmtNum(g.days)} j</small>
+                        </span>
+                      </th>
+                      {weekCells(g.presta.id)}
+                    </tr>
+                    {!folded && g.resources.map((res) => renderResource(res, g.presta.id))}
+                    {!folded && g.resources.length === 0 && (
+                      <tr className="res-row">
+                        <th className="sticky muted">Aucune ressource générique</th>
+                        <td colSpan={days.length} className="muted">
+                          {editable ? '« Répartir ce qui est à faire » crée les ressources génériques.' : ''}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                )
+              })}
           </tbody>
         </table>
       </div>
       <SelectionBar
         sel={sel}
         clip={clip}
-        labelOf={(id) => resById.get(id)?.label ?? '?'}
+        labelOf={resLabel}
         defaultUntil={defaultRepeatUntil(days[days.length - 1], phases)}
       />
       <div className="legend">
@@ -471,8 +588,10 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         </span>
         <span className="muted">
           {editable
-            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Entrée valide, Échap annule. Sans filtre, une retouche est imputée à la prestation qui en manque le plus.'
-            : 'Version enregistrée : lecture seule.'}
+            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Retour arrière retire 0,25 j, Suppr remet à 0 ; Entrée valide, Échap annule. Par prestation, une retouche est imputée à la prestation du groupe ; par rôle sans filtre, à la prestation qui en manque le plus.'
+            : version.edit_state === 'frozen'
+              ? 'Version figée (staffing ou réalisé saisi) : lecture seule.'
+              : 'Version enregistrée : lecture seule.'}
         </span>
       </div>
     </div>
@@ -482,7 +601,9 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
 
 type Phase = ProjectSettings['phases'][number]
 type SpreadState = 'auto' | 'manual' | 'stale' | undefined
-type PhaseSpread = { phase: Phase; status: SpreadState; line: number; planned: number }
+/** Ligne de charge d'une prestation de la phase, avec son mode (null : celui du rôle). */
+type LineSpread = { prestationId: string; label: string; days: number; chosen: Strategy | null }
+type PhaseSpread = { phase: Phase; status: SpreadState; line: number; planned: number; lines: LineSpread[] }
 
 const SPREAD_CHIP: Record<'auto' | 'manual' | 'stale' | 'todo', { cls: string; txt: string }> = {
   auto: { cls: 'ok', txt: 'réparti' },
@@ -498,20 +619,25 @@ const SPREAD_CHIP: Record<'auto' | 'manual' | 'stale' | 'todo', { cls: string; t
  */
 function SpreadStatus({
   phases,
-  strategy,
+  roleStrategy,
   editable,
   onGo,
   onSpread,
   onReset,
+  onStrategy,
 }: {
   phases: PhaseSpread[]
-  strategy: string | undefined
+  /** Mode du rôle dans le projet (⚙ Paramètres), appliqué aux lignes sans mode propre. */
+  roleStrategy: Strategy
   editable: boolean
+  onStrategy: (prestationId: string, s: Strategy | null) => void
   onGo: (ph: Phase) => void
   onSpread: (ph: Phase, planned: number, st: SpreadState) => void
   onReset: (ph: Phase) => void
 }) {
   if (phases.length === 0) return null
+  const labelOf = (s: Strategy) => STRATEGIES.find((x) => x.value === s)?.label ?? s
+  const strategy = labelOf(roleStrategy)
   const off = (p: PhaseSpread) => Math.abs(p.planned - p.line) > 0.001
   const state = (p: PhaseSpread) => p.status ?? 'todo'
   const issue = (p: PhaseSpread) => state(p) === 'stale' || state(p) === 'todo' || off(p)
@@ -528,14 +654,15 @@ function SpreadStatus({
     <StatusPill
       tone={issues.length ? 'off' : manual ? 'accent' : 'ok'}
       label={label}
-      title={[`Répartition : ${strategy ?? '—'}`, ...phases.map(describe)].join('\n')}
+      title={[`Mode du rôle : ${strategy}`, ...phases.map(describe)].join('\n')}
       menu={(close) => (
         <>
-          <span className="phase-menu-head">Répartition · {strategy ?? '—'}</span>
+          <span className="phase-menu-head">Répartition par prestation · mode du rôle : {strategy}</span>
           {phases.map((p) => {
             const chip = SPREAD_CHIP[state(p)]
             return (
-              <span key={p.phase.id} className={`phase-menu-row ${editable ? 'with-actions' : ''}`}>
+              <Fragment key={p.phase.id}>
+              <span className={`phase-menu-row ${editable ? 'with-actions' : ''}`}>
                 <button
                   type="button"
                   className="link"
@@ -576,6 +703,32 @@ function SpreadStatus({
                   </>
                 )}
               </span>
+              {p.lines.map((l) => (
+                <span key={l.prestationId} className="phase-menu-line">
+                  <span className="presta" title={l.label}>
+                    {l.label}
+                  </span>
+                  <span className="muted">{fmtNum(l.days)} j</span>
+                  {editable ? (
+                    <select
+                      className={`field boxed${l.chosen ? ' chosen' : ''}`}
+                      value={l.chosen ?? ''}
+                      aria-label={`Mode de répartition ${l.label}`}
+                      onChange={(e) => onStrategy(l.prestationId, (e.target.value || null) as Strategy | null)}
+                    >
+                      <option value="">Mode du rôle ({strategy})</option>
+                      {STRATEGIES.map((x) => (
+                        <option key={x.value} value={x.value} title={x.hint}>
+                          {x.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span>{labelOf(l.chosen ?? roleStrategy)}</span>
+                  )}
+                </span>
+              ))}
+              </Fragment>
             )
           })}
         </>

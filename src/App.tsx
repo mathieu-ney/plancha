@@ -88,9 +88,9 @@ function Workspace() {
   return (
     <>
       <header className="topbar">
-        <a className="brand" href="#/">
+        <a className="brand" href="#/" aria-label="PlanCha : projets">
           <img src="/favicon.svg" alt="" />
-          <span>
+          <span className="brand-name">
             Plan<span className="cha">Cha</span>
           </span>
         </a>
@@ -129,9 +129,10 @@ function Workspace() {
               <a
                 href={`#/p/${projectId}/parametres`}
                 className={section === 'parametres' ? 'active' : ''}
+                aria-label="Paramètres"
                 title="Paramètres du projet : phases, sprints, rôles et stratégies, CJM, membres"
               >
-                <span aria-hidden="true">⚙</span> Paramètres
+                <span aria-hidden="true">⚙</span> <span className="hide-md">Paramètres</span>
               </a>
             </nav>
             <span className="topbar-sep" />
@@ -154,8 +155,9 @@ function Workspace() {
           </>
         )}
         {import.meta.env.DEV && (
-          <button type="button" className="btn ghost small" onClick={reset} disabled={busy}>
-            {busy ? 'Réinitialisation…' : '↺ Données de démo'}
+          <button type="button" className="btn ghost small" onClick={reset} disabled={busy} title="Recharger les données de démo">
+            {busy ? '…' : '↺'}
+            <span className="hide-md">{busy ? ' Réinitialisation' : ' Données de démo'}</span>
           </button>
         )}
       </header>

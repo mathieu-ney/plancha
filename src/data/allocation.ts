@@ -3,12 +3,13 @@
  * planifiée par jour, répartition automatique, réinitialisation et retouches.
  */
 import type { Transaction } from '@electric-sql/pglite'
-import { allocate, spreadAbsence, type Strategy } from '../domain/allocation'
+import { allocateLines, spreadAbsence, type Strategy } from '../domain/allocation'
 import { isWeekend, type IsoDate } from '../domain/dates'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { imputeEdit } from '../domain/imputation'
 import { getDb } from '../db/client'
 import { select, writeTx } from './sql'
+import { assertEditable, editableVersionSql } from './versionLock'
 
 export type GenericResource = {
   id: string
@@ -71,7 +72,7 @@ async function context(tx: Transaction, versionId: string, allowSaved = false): 
   )
   const v = rows[0]
   if (!v) throw new Error('Version introuvable.')
-  if (v.status !== 'draft' && !allowSaved) throw new Error('Version enregistrée : elle n’est plus modifiable.')
+  if (!allowSaved) await assertEditable(tx, versionId)
   const { rows: ov } = await tx.query<{ date: string; kind: 'added' | 'removed'; label: string }>(
     `select date::text as date, kind, label from holiday_override`,
   )
@@ -127,8 +128,9 @@ async function spreadInTx(
     [ctx.projectId, roleId],
   )
   if (!ph[0] || !pr[0]) throw new Error('Phase ou rôle introuvable.')
-  const { rows: lines } = await tx.query<{ prestation_id: string; days: number }>(
-    `select l.prestation_id, l.days::float8 as days from load_line l join prestation p on p.id = l.prestation_id
+  // Chaque ligne avec son mode ; à défaut, celui du rôle dans le projet.
+  const { rows: lines } = await tx.query<{ prestation_id: string; label: string; days: number; strategy: Strategy | null }>(
+    `select l.prestation_id, p.label, l.days::float8 as days, l.strategy from load_line l join prestation p on p.id = l.prestation_id
      where l.version_id = $1 and p.phase_id = $2 and l.role_id = $3 order by p.sort_order, p.label`,
     [versionId, phaseId, roleId],
   )
@@ -141,13 +143,15 @@ async function spreadInTx(
   const absences = new Map(
     existing.filter((g) => g.absence_days > 0).map((g) => [g.rank, spreadAbsence(g.absence_days, ctx.projectDays)]),
   )
-  const result = allocate({
-    strategy: pr[0].strategy,
+  const result = allocateLines({
     workingDays: workingDays(ph[0].s, ph[0].e, ctx.holidays),
-    lines: lines.map((l) => ({ prestationId: l.prestation_id, days: l.days })),
+    lines: lines.map((l) => ({ prestationId: l.prestation_id, days: l.days, strategy: l.strategy ?? pr[0].strategy })),
     absences,
   })
-  if (!result.ok) throw new Error(result.error)
+  if (!result.ok) {
+    const presta = 'prestationId' in result ? lines.find((l) => l.prestation_id === result.prestationId)?.label : undefined
+    throw new Error(presta ? `${presta} : ${result.error}` : result.error)
+  }
 
   // Ressources génériques communes aux phases : on crée seulement les rangs manquants.
   const idByRank = new Map(existing.map((g) => [g.rank, g.id]))
@@ -216,10 +220,18 @@ export function spreadPending(versionId: string): Promise<{ done: number; errors
   })
 }
 
-/** Données de démo : répartit toutes les versions, enregistrées comprises. Usage local. */
+/**
+ * Données de démo : répartit les versions enregistrées jamais réparties. Le
+ * brouillon d'Appli Mobile Nova reste « à répartir » ; TMA Orion arrive déjà
+ * répartie par le seed. Usage local.
+ */
 export async function spreadAllVersionsForDemo(): Promise<void> {
   await writeTx(async (tx) => {
-    const { rows } = await tx.query<{ id: string }>(`select id from plan_version order by project_id, number`)
+    const { rows } = await tx.query<{ id: string }>(
+      `select v.id from plan_version v
+       where v.status = 'saved' and not exists (select 1 from plan_allocation a where a.version_id = v.id)
+       order by v.project_id, v.number`,
+    )
     for (const v of rows) {
       for (const p of await pairsOf(tx, v.id)) await spreadInTx(tx, v.id, p.phase_id, p.role_id, true)
     }
@@ -357,7 +369,7 @@ export function setGenericAbsence(resourceId: string, days: number): Promise<voi
       `update plan_allocation a set status = 'stale', updated_at = now()
        from generic_resource g, plan_version v
        where g.id = $1 and a.role_id = g.role_id and a.version_id = v.id and v.project_id = g.project_id
-         and v.status = 'draft' and a.status = 'auto'`,
+         and ${editableVersionSql('v')} and a.status = 'auto'`,
       [resourceId],
     )
   })

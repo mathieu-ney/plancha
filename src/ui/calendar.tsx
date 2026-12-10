@@ -5,7 +5,7 @@ import type { MouseEvent } from 'react'
  */
 import type { ProjectSettings } from '../data'
 import { addWeeks, fmtShort, isoDow, mondayOf, todayIso, type IsoDate } from '../domain/dates'
-import { dayClass, WEEKS, weekNumber } from './calendarUtils'
+import { dayClass, weekNumber, type Grouping } from './calendarUtils'
 
 const MONTHS = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const DOW = ['', 'L', 'M', 'M', 'J', 'V']
@@ -22,9 +22,11 @@ export function CalendarNav({
   days: IsoDate[]
   phases: ProjectSettings['phases']
 }) {
+  // Une fenêtre = les semaines visibles (leur nombre suit la largeur disponible).
+  const weeks = Math.max(1, Math.round(days.length / 5))
   return (
     <div className="form-row" style={{ gap: 4 }}>
-      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -WEEKS))} title="Période précédente">
+      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -weeks))} title="Période précédente">
         «
       </button>
       <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -1))} title="Semaine précédente">
@@ -36,7 +38,7 @@ export function CalendarNav({
       <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, 1))} title="Semaine suivante">
         ›
       </button>
-      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, WEEKS))} title="Période suivante">
+      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, weeks))} title="Période suivante">
         »
       </button>
       <select
@@ -195,5 +197,19 @@ export function CalendarHead({
         })}
       </tr>
     </thead>
+  )
+}
+
+/** Sélecteur de regroupement des lignes : par rôle ou par prestation. */
+export function GroupingToggle({ value, onChange }: { value: Grouping; onChange: (g: Grouping) => void }) {
+  return (
+    <div className="seg" role="tablist" aria-label="Regrouper les lignes">
+      <button type="button" className={value === 'role' ? 'active' : ''} onClick={() => onChange('role')} title="Un groupe par rôle ; la prestation s'affiche au survol">
+        Par rôle
+      </button>
+      <button type="button" className={value === 'prestation' ? 'active' : ''} onClick={() => onChange('prestation')} title="Un groupe par prestation ; une ligne par personne, précédée de son rôle">
+        Par prestation
+      </button>
+    </div>
   )
 }

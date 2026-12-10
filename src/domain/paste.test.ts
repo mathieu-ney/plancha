@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { coversWholeWeeks, describeUnplaced, makeBlock, planPaste, planRepeat, selectionStats } from './paste'
+import { coversWholeWeeks, describeUnplaced, eraseWrites, makeBlock, planPaste, planRepeat, selectionStats } from './paste'
 
 // Semaine du lundi 2 mars 2026.
 const week = (row: number, monday: string, values: number[]) =>
@@ -86,5 +86,33 @@ describe('Jours non placés', () => {
         { date: '2026-08-14', q: 1, why: 'congé', who: 'Hugo' },
       ]),
     ).toBe('3 j non placés : congé de Hugo du 10/08 au 11/08, congé de Hugo le 14/08, 14/07 férié')
+  })
+})
+
+describe('eraseWrites', () => {
+  const cells = [
+    { row: 0, date: '2026-03-02', value: 1 },
+    { row: 0, date: '2026-03-03', value: 0.25 },
+    { row: 1, date: '2026-03-02', value: 0 },
+    { row: 1, date: '2026-03-03', value: 0.5 },
+  ]
+  it('Retour arrière retire 0,25 j et ignore les cellules vides', () => {
+    expect(eraseWrites(cells, 'step').map((c) => c.value)).toEqual([0.75, 0, 0.25])
+  })
+  it('Suppr remet à 0', () => {
+    expect(eraseWrites(cells, 'clear')).toEqual([
+      { row: 0, date: '2026-03-02', value: 0 },
+      { row: 0, date: '2026-03-03', value: 0 },
+      { row: 1, date: '2026-03-03', value: 0 },
+    ])
+  })
+  it('1 → 0,75 → 0,5 → 0,25 → 0', () => {
+    let v = 1
+    const seen = []
+    while (v > 0) {
+      v = eraseWrites([{ row: 0, date: '2026-03-02', value: v }], 'step')[0].value
+      seen.push(v)
+    }
+    expect(seen).toEqual([0.75, 0.5, 0.25, 0])
   })
 })

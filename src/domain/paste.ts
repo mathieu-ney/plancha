@@ -153,3 +153,13 @@ export function describeUnplaced(missing: { date: IsoDate; q: number; why: strin
   const n = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(total)
   return `${n} j non placé${total > 1 ? 's' : ''} : ${parts.slice(0, 6).join(', ')}${parts.length > 6 ? '…' : ''}`
 }
+
+/**
+ * Effacement au clavier : Retour arrière retire un quart de journée à chaque
+ * cellule (1 → 0,75 → … → 0), Suppr la met à 0. Les cellules déjà vides sont ignorées.
+ */
+export function eraseWrites(cells: CellValue[], mode: 'step' | 'clear'): CellValue[] {
+  return cells
+    .filter((c) => c.value > 0.001)
+    .map((c) => ({ ...c, value: mode === 'clear' ? 0 : Math.max(0, Math.round(c.value * 4 - 1) / 4) }))
+}

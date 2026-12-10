@@ -124,57 +124,168 @@ join person p on p.first_name = v.first_name
 join role r on r.code = v.code
 where pr.name = 'Portail Horizon (démo)';
 
--- ───────────── Second projet (charge « ailleurs ») ─────────────
+-- ───────────── Second projet : plan de charge saisi, à répartir ─────────────
+-- Appli Mobile Nova démarre en janvier : la V1 (brouillon) porte budgets et
+-- lignes de charge, mais aucune répartition sur des ressources génériques
+-- (« Répartir ce qui est à faire » dans la vue Calendrier). Pas de staffing.
 
 insert into project (name, start_date, end_date)
-values ('Appli Mobile Nova (démo)', '2026-10-05', '2027-03-26');
+values ('Appli Mobile Nova (démo)', '2027-01-04', '2027-06-25');
 
 insert into phase (project_id, sort_order, name, start_date, end_date)
-select pr.id, 1, 'Réalisation', '2026-10-05', '2027-03-26'
-from project pr where pr.name = 'Appli Mobile Nova (démo)';
+select pr.id, v.ord, v.name, v.s::date, v.e::date
+from project pr, (values
+  (1, 'Cadrage', '2027-01-04', '2027-01-29'),
+  (2, 'Réalisation', '2027-02-01', '2027-05-14'),
+  (3, 'Recette et publication', '2027-05-17', '2027-06-25')
+) as v(ord, name, s, e)
+where pr.name = 'Appli Mobile Nova (démo)';
 
 insert into project_role (project_id, role_id, strategy)
-select pr.id, r.id, 'uniform'
-from project pr, role r
-where pr.name = 'Appli Mobile Nova (démo)' and r.code in ('CP', 'Dev');
+select pr.id, r.id, v.strategy
+from project pr, (values ('CP', 'weekly'), ('Dev', 'uniform'), ('UX/UI', 'asap'), ('QA', 'availability')) as v(code, strategy)
+join role r on r.code = v.code
+where pr.name = 'Appli Mobile Nova (démo)';
 
 insert into cjm (project_id, role_id, amount, effective_date)
-select pr.id, r.id, case r.code when 'CP' then 600 else 470 end, '2026-10-05'
-from project pr, role r
-where pr.name = 'Appli Mobile Nova (démo)' and r.code in ('CP', 'Dev');
+select pr.id, r.id, v.amount, '2026-12-01'
+from project pr, (values ('CP', 600), ('Dev', 470), ('UX/UI', 520), ('QA', 440)) as v(code, amount)
+join role r on r.code = v.code
+where pr.name = 'Appli Mobile Nova (démo)';
 
 insert into member (project_id, person_id, role_id)
 select pr.id, p.id, r.id
-from project pr, (values ('Claire', 'CP'), ('Hugo', 'Dev'), ('Thomas', 'Dev')) as v(first_name, code)
+from project pr, (values ('Claire', 'CP'), ('Thomas', 'Dev')) as v(first_name, code)
 join person p on p.first_name = v.first_name
 join role r on r.code = v.code
 where pr.name = 'Appli Mobile Nova (démo)';
 
--- Second projet : plan V1 en brouillon, une seule prestation sans charge.
-insert into plan_version (project_id, number, status)
-select id, 1, 'draft' from project where name = 'Appli Mobile Nova (démo)';
+insert into plan_version (project_id, number, status, label)
+select id, 1, 'draft', 'Proposition commerciale' from project where name = 'Appli Mobile Nova (démo)';
 
 insert into prestation (project_id, phase_id, label, sort_order)
-select pr.id, ph.id, 'Développement MVP', 1
-from project pr join phase ph on ph.project_id = pr.id
+select pr.id, ph.id, v.label, v.ord
+from project pr
+join phase ph on ph.project_id = pr.id
+join (values
+  ('Cadrage', 'Cadrage et ateliers', 1),
+  ('Réalisation', 'Maquettes et design system', 1),
+  ('Réalisation', 'Développement de l''application', 2),
+  ('Recette et publication', 'Recette et publication sur les stores', 1)
+) as v(phase, label, ord) on v.phase = ph.name
 where pr.name = 'Appli Mobile Nova (démo)';
 
 insert into prestation_budget (version_id, prestation_id, amount)
-select v.id, p.id, 60000
-from prestation p join plan_version v on v.project_id = p.project_id
-where p.label = 'Développement MVP';
+select pv.id, p.id, v.amount
+from plan_version pv
+join project pr on pr.id = pv.project_id
+join prestation p on p.project_id = pv.project_id
+join (values
+  ('Cadrage et ateliers', 22000),
+  ('Maquettes et design system', 28000),
+  ('Développement de l''application', 135000),
+  ('Recette et publication sur les stores', 30000)
+) as v(label, amount) on v.label = p.label
+where pr.name = 'Appli Mobile Nova (démo)';
 
--- Charge « ailleurs » de personnes aussi staffées sur Portail Horizon :
--- Hugo le vendredi (0,5 j), Claire le lundi (0,25 j).
-insert into staffed_load (project_id, prestation_id, person_id, date, days)
-select p.project_id, p.id, pe.id, d::date, t.days
+insert into load_line (version_id, prestation_id, role_id, days)
+select pv.id, p.id, r.id, v.days
+from plan_version pv
+join project pr on pr.id = pv.project_id
+join prestation p on p.project_id = pv.project_id
+join (values
+  ('Cadrage et ateliers', 'CP', 8), ('Cadrage et ateliers', 'UX/UI', 10), ('Cadrage et ateliers', 'Dev', 4),
+  ('Maquettes et design system', 'UX/UI', 35), ('Maquettes et design system', 'Dev', 10),
+  ('Développement de l''application', 'CP', 25), ('Développement de l''application', 'Dev', 180),
+  ('Recette et publication sur les stores', 'CP', 8), ('Recette et publication sur les stores', 'Dev', 20),
+  ('Recette et publication sur les stores', 'QA', 25)
+) as v(label, code, days) on v.label = p.label
+join role r on r.code = v.code
+where pr.name = 'Appli Mobile Nova (démo)';
+
+-- ───────────── Troisième projet (charge « ailleurs ») ─────────────
+-- TMA Orion porte la charge « ailleurs » de personnes aussi staffées sur
+-- Portail Horizon : Hugo le vendredi (0,5 j), Claire le lundi (0,25 j).
+-- Plan V1 enregistré, entièrement couvert par ce staffing.
+
+insert into project (name, start_date, end_date)
+values ('TMA Orion (démo)', '2026-10-05', '2027-03-26');
+
+insert into phase (project_id, sort_order, name, start_date, end_date)
+select pr.id, 1, 'Maintenance', '2026-10-05', '2027-03-26'
+from project pr where pr.name = 'TMA Orion (démo)';
+
+insert into project_role (project_id, role_id, strategy)
+select pr.id, r.id, 'uniform'
+from project pr, role r
+where pr.name = 'TMA Orion (démo)' and r.code in ('CP', 'Dev');
+
+insert into cjm (project_id, role_id, amount, effective_date)
+select pr.id, r.id, case r.code when 'CP' then 600 else 470 end, '2026-10-05'
+from project pr, role r
+where pr.name = 'TMA Orion (démo)' and r.code in ('CP', 'Dev');
+
+insert into member (project_id, person_id, role_id)
+select pr.id, p.id, r.id
+from project pr, (values ('Claire', 'CP'), ('Hugo', 'Dev')) as v(first_name, code)
+join person p on p.first_name = v.first_name
+join role r on r.code = v.code
+where pr.name = 'TMA Orion (démo)';
+
+insert into plan_version (project_id, number, status, saved_at, label)
+select id, 1, 'saved', '2026-09-28 09:00'::timestamptz, 'Contrat de TMA'
+from project where name = 'TMA Orion (démo)';
+
+insert into prestation (project_id, phase_id, label, sort_order)
+select pr.id, ph.id, 'Maintenance applicative', 1
+from project pr join phase ph on ph.project_id = pr.id
+where pr.name = 'TMA Orion (démo)';
+
+insert into prestation_budget (version_id, prestation_id, amount)
+select v.id, p.id, 40000
+from prestation p join plan_version v on v.project_id = p.project_id
+where p.label = 'Maintenance applicative';
+
+-- Une ressource générique par rôle, reprise par la personne staffée.
+insert into generic_resource (project_id, role_id, rank, label)
+select pr.id, r.id, 1, r.label || ' 1'
+from project pr, role r
+where pr.name = 'TMA Orion (démo)' and r.code in ('CP', 'Dev');
+
+insert into staffed_load (project_id, prestation_id, person_id, generic_resource_id, date, days)
+select p.project_id, p.id, pe.id, g.id, d::date, t.days
 from prestation p
-cross join (values ('Hugo', 5, 0.5), ('Claire', 1, 0.25)) as t(first_name, dow, days)
+cross join (values ('Hugo', 'Dev', 5, 0.5), ('Claire', 'CP', 1, 0.25)) as t(first_name, code, dow, days)
 join person pe on pe.first_name = t.first_name
+join role r on r.code = t.code
+join generic_resource g on g.project_id = p.project_id and g.role_id = r.id
 cross join generate_series('2026-10-05'::date, '2027-03-26'::date, interval '1 day') d
-where p.label = 'Développement MVP' and extract(isodow from d) = t.dow
+where p.label = 'Maintenance applicative' and extract(isodow from d) = t.dow
   and d::date not in ('2026-12-25', '2027-01-01')
-  and not exists (select 1 from time_off t where t.person_id = pe.id and t.date = d::date);
+  and not exists (select 1 from time_off o where o.person_id = pe.id and o.date = d::date);
+
+-- Le plan détaillé est celui du staffing : rien à pourvoir, rien « à refaire ».
+insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
+select v.id, s.prestation_id, s.generic_resource_id, s.date, s.days
+from staffed_load s
+join plan_version v on v.project_id = s.project_id
+join project pr on pr.id = s.project_id
+where pr.name = 'TMA Orion (démo)';
+
+insert into load_line (version_id, prestation_id, role_id, days)
+select pl.version_id, pl.prestation_id, g.role_id, sum(pl.days)
+from planned_load pl
+join generic_resource g on g.id = pl.generic_resource_id
+join project pr on pr.id = g.project_id
+where pr.name = 'TMA Orion (démo)'
+group by pl.version_id, pl.prestation_id, g.role_id;
+
+insert into plan_allocation (version_id, phase_id, role_id, status, strategy)
+select distinct l.version_id, p.phase_id, l.role_id, 'manual', null::text
+from load_line l
+join prestation p on p.id = l.prestation_id
+join project pr on pr.id = p.project_id
+where pr.name = 'TMA Orion (démo)';
 
 -- ───────────── Plan de charge (Portail Horizon) ─────────────
 -- V1 « plan initial », puis V2 « avenant », enregistrées. Pas de brouillon :

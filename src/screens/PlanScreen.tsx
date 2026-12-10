@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import {
   addExtraCost,
   addPrestation,
@@ -15,18 +15,23 @@ import {
   removePrestationFromVersion,
   saveVersion,
   setLoadLine,
+  setLoadLineStrategy,
   setPrestationBudget,
   setVersionLabel,
+  STRATEGIES,
   updateExtraCost,
   updatePrestation,
   type AllocationState,
   type PlanVersion,
+  type Strategy,
   type ProjectSettings,
 } from '../data'
 import { fmtShort, todayIso } from '../domain/dates'
-import { holidaySet } from '../domain/holidays'
+import { holidaySet, workingDays } from '../domain/holidays'
+import { daysToFte, fteToDays } from '../domain/fte'
 import { cjmAt } from '../domain/valuation'
 import { buildPlanTable, findRow, lineKey, type Figures, type PlanTable, type PrestationRow } from '../domain/planTable'
+import { isEditable } from '../domain/versionLock'
 import { PlanCalendar } from './PlanCalendar'
 import { act, confirmAction, fmtEur, parseNum } from '../ui/actions'
 import { Field, IconButton } from '../ui/components'
@@ -40,6 +45,29 @@ const validDays = (v: string) => {
   const n = parseNum(v)
   return Number.isFinite(n) && n >= 0 && n * 4 === Math.trunc(n * 4) ? null : 'Jours au pas de 0,25 j.'
 }
+const validFte = (v: string) => {
+  if (v.trim() === '') return null
+  const n = parseNum(v)
+  return Number.isFinite(n) && n >= 0 ? null : 'ETP positif (ex. 0,5).'
+}
+
+/** Unité de saisie des lignes de charge dans le Tableau, conservée d'une visite à l'autre. */
+type LoadUnit = 'days' | 'fte'
+const UNIT_KEY = 'plancha.plan.unit'
+function useLoadUnit(): [LoadUnit, (u: LoadUnit) => void] {
+  const [u, setU] = useState<LoadUnit>(() => (localStorage.getItem(UNIT_KEY) === 'fte' ? 'fte' : 'days'))
+  return [
+    u,
+    (v: LoadUnit) => {
+      localStorage.setItem(UNIT_KEY, v)
+      setU(v)
+    },
+  ]
+}
+
+/** Charge d'un rôle à afficher : jours, ou ETP sur `wd` jours ouvrés. */
+const showLoad = (days: number, unit: LoadUnit, wd: number) => (unit === 'fte' && wd > 0 ? daysToFte(days, wd) : days)
+
 const validEur = (v: string) => {
   if (v.trim() === '') return null
   const n = parseNum(v)
@@ -147,6 +175,8 @@ export function PlanScreen({ projectId }: { projectId: string }) {
           table={table}
           compareTable={compareTable}
           compareLabel={compare ? `V${compare.number}` : undefined}
+          strategies={content?.strategies}
+          holidays={holidays}
         />
       )}
     </div>
@@ -180,13 +210,13 @@ function VersionBar({
     const p = createDraftVersion(projectId)
     if (await act(p, 'Brouillon créé à partir de la dernière version enregistrée.')) {
       const id = await p
-      onSelect({ ...versions[0], id, status: 'draft' })
+      onSelect({ ...versions[0], id, status: 'draft', edit_state: 'draft' })
     }
   }
   const save = async () => {
     if (!draft) return
     const lbl = label || draft.label
-    if (!confirmAction(`Enregistrer la V${draft.number}${lbl ? ` « ${lbl} »` : ''} ? Elle deviendra la version de référence et ne sera plus modifiable.`))
+    if (!confirmAction(`Enregistrer la V${draft.number}${lbl ? ` « ${lbl} »` : ''} ? Elle deviendra la version de référence ; elle restera modifiable tant qu'aucun staffing ni réalisé n'est saisi.`))
       return
     if (await act(saveVersion(draft.id, lbl), `V${draft.number} enregistrée : c'est la nouvelle référence.`)) setLabel('')
   }
@@ -256,9 +286,18 @@ function VersionBar({
       <div className="version-info">
         {selected?.status === 'saved' ? (
           <>
-            <span className="chip">🔒 Enregistrée le {selected.saved_at ? fmtShort(selected.saved_at.slice(0, 10)) : '?'}</span>
+            <span className={`chip ${selected.edit_state === 'open' ? 'accent' : ''}`}>
+              {selected.edit_state === 'open' ? '' : '🔒 '}Enregistrée le{' '}
+              {selected.saved_at ? fmtShort(selected.saved_at.slice(0, 10)) : '?'}
+            </span>
             {selected.label && <span>{selected.label}</span>}
-            <span className="muted">· lecture seule</span>
+            <span className="muted">
+              {selected.edit_state === 'open'
+                ? "· modifiable tant qu'aucun staffing ni réalisé n'est saisi ; les modifications s'appliquent tout de suite aux synthèses"
+                : selected.edit_state === 'frozen'
+                  ? '· figée : du staffing ou du réalisé est saisi. « Nouvelle version » pour la faire évoluer'
+                  : '· lecture seule'}
+            </span>
           </>
         ) : (
           <span className="chip accent">Brouillon : sans effet sur le staffing ni les synthèses tant qu'il n'est pas enregistré</span>
@@ -279,19 +318,39 @@ function PlanGrid({
   compareLabel,
   planned,
   allocations,
+  strategies,
+  holidays,
 }: {
+  holidays: Set<string>
   planned: Map<string, number>
   allocations: AllocationState[]
+  /** Mode choisi par ligne de charge (prestation|rôle) ; absent : celui du rôle. */
+  strategies: Map<string, Strategy> | undefined
   settings: ProjectSettings
   version: PlanVersion
   table: PlanTable
   compareTable: PlanTable | undefined
   compareLabel: string | undefined
 }) {
-  const editable = version.status === 'draft'
+  const editable = isEditable(version.edit_state)
   const roles = settings.roles.map((r) => r.role)
   const threshold = settings.project.margin_threshold
   const [open, setOpen] = useState<Set<string>>(new Set())
+  const [unit, setUnit] = useLoadUnit()
+  // Jours ouvrés (hors fériés) de chaque phase et du projet : base des ETP.
+  const wdPhase = useMemo(
+    () => new Map(settings.phases.map((ph) => [ph.id, workingDays(ph.start_date, ph.end_date, holidays).length])),
+    [settings.phases, holidays],
+  )
+  /** ETP du projet par rôle : somme des ETP de chaque phase. */
+  const fteSum = (t: PlanTable | undefined) => {
+    if (!t) return undefined
+    const out: Record<string, number> = {}
+    for (const b of t.phases)
+      for (const [role, days] of Object.entries(b.totals.byRole))
+        out[role] = (out[role] ?? 0) + daysToFte(days, wdPhase.get(b.phase.id) ?? 0)
+    return out
+  }
   const [adding, setAdding] = useState<string | null>(null)
   const [newLabel, setNewLabel] = useState('')
   const toggle = (id: string) => {
@@ -314,6 +373,28 @@ function PlanGrid({
   const cols = 7 + roles.length
 
   return (
+    <>
+    <div className="form-row unit-row">
+      <span className="muted">Charge par rôle en</span>
+      <div className="seg" role="tablist" aria-label="Unité de saisie">
+        <button type="button" className={unit === 'days' ? 'active' : ''} onClick={() => setUnit('days')} title="Jours de charge par rôle">
+          jours
+        </button>
+        <button
+          type="button"
+          className={unit === 'fte' ? 'active' : ''}
+          onClick={() => setUnit('fte')}
+          title="ETP par rôle : 1 ETP = tous les jours ouvrés (hors fériés) de la phase de la prestation ; stocké en jours, au 0,25 j près"
+        >
+          ETP
+        </button>
+      </div>
+      {unit === 'fte' && (
+        <span className="muted">
+          1 ETP = 5 j/semaine sur la phase (hors fériés) · Total projet : somme des ETP des phases · Jours, coûts : en jours et €
+        </span>
+      )}
+    </div>
     <div className="card plan-grid-wrap">
       <table className="t plan-grid">
         <thead>
@@ -329,6 +410,7 @@ function PlanGrid({
                   title={[r.label, ...history.map((c) => `depuis le ${fmtShort(c.effective_date)} : ${fmtEur(c.amount)}`)].join('\n')}
                 >
                   {r.code}
+                  {unit === 'fte' && <small className="cjm">ETP</small>}
                   <small className="cjm">{now !== undefined ? fmtEur(now) : 'CJM ?'}</small>
                 </th>
               )
@@ -354,7 +436,14 @@ function PlanGrid({
                     </span>
                     <AllocationChips phaseId={block.phase.id} allocations={allocations} roles={roles} table={block} />
                   </td>
-                  <FigureCells f={block.totals} ref_={ref} roles={roles} threshold={threshold} />
+                  <FigureCells
+                    f={block.totals}
+                    ref_={ref}
+                    roles={roles}
+                    threshold={threshold}
+                    unit={unit}
+                    wd={wdPhase.get(block.phase.id) ?? 0}
+                  />
                   <td className="actions">
                     {editable && (
                       <button
@@ -387,7 +476,13 @@ function PlanGrid({
                     last={i === block.rows.length - 1}
                     phases={settings.phases}
                     planned={planned}
+                    unit={unit}
+                    wd={wdPhase.get(block.phase.id) ?? 0}
                     spread={(roleId) => allocations.some((a) => a.phase_id === block.phase.id && a.role_id === roleId)}
+                    strategyOf={(roleId) => ({
+                      chosen: strategies?.get(lineKey(row.id, roleId)) ?? null,
+                      role: settings.roles.find((x) => x.role.id === roleId)?.strategy ?? 'uniform',
+                    })}
                   />
                 ))}
                 {block.rows.length === 0 && adding !== block.phase.id && (
@@ -431,12 +526,21 @@ function PlanGrid({
           })}
           <tr className="total-row">
             <td>Total projet</td>
-            <FigureCells f={table.totals} ref_={compareTable?.totals} roles={roles} threshold={threshold} />
+            <FigureCells
+              f={table.totals}
+              ref_={compareTable?.totals}
+              roles={roles}
+              threshold={threshold}
+              unit={unit}
+              wd={0}
+              fte={unit === 'fte' ? { cur: fteSum(table)!, ref: fteSum(compareTable) } : undefined}
+            />
             <td />
           </tr>
         </tbody>
       </table>
     </div>
+    </>
   )
 }
 
@@ -461,7 +565,15 @@ function FigureCells({
   ref_,
   roles,
   threshold,
+  unit,
+  wd,
+  fte,
 }: {
+  unit: LoadUnit
+  /** Jours ouvrés de la période (base des ETP). */
+  wd: number
+  /** ETP déjà calculés par rôle (total projet : somme des phases), à la place de jours ÷ wd. */
+  fte?: { cur: Record<string, number>; ref: Record<string, number> | undefined }
   f: Figures
   ref_: Figures | undefined
   roles: { id: string }[]
@@ -471,8 +583,21 @@ function FigureCells({
     <>
       {roles.map((r) => (
         <td key={r.id} className="num role-col">
-          {f.byRole[r.id] ? fmtNum(f.byRole[r.id]) : <span className="muted">·</span>}
-          <Delta value={f.byRole[r.id] ?? 0} ref_={ref_ ? (ref_.byRole[r.id] ?? 0) : undefined} />
+          <span
+            title={
+              unit === 'fte' && f.byRole[r.id]
+                ? fte
+                  ? `${fmtNum(f.byRole[r.id])} j · somme des ETP des phases`
+                  : `${fmtNum(f.byRole[r.id])} j sur ${wd} j ouvrés`
+                : undefined
+            }
+          >
+            {f.byRole[r.id] ? fmtNum(fte ? (fte.cur[r.id] ?? 0) : showLoad(f.byRole[r.id], unit, wd)) : <span className="muted">·</span>}
+          </span>
+          <Delta
+            value={fte ? (fte.cur[r.id] ?? 0) : showLoad(f.byRole[r.id] ?? 0, unit, wd)}
+            ref_={ref_ ? (fte ? (fte.ref?.[r.id] ?? 0) : showLoad(ref_.byRole[r.id] ?? 0, unit, wd)) : undefined}
+          />
         </td>
       ))}
       <MoneyTail
@@ -531,7 +656,15 @@ function PrestationRows({
   phases,
   planned,
   spread,
+  strategyOf,
+  unit,
+  wd,
 }: {
+  unit: LoadUnit
+  /** Jours ouvrés de la phase (base des ETP). */
+  wd: number
+  /** Mode de répartition de la ligne (prestation × rôle) : choisi, sinon celui du rôle. */
+  strategyOf: (roleId: string) => { chosen: Strategy | null; role: Strategy }
   planned: Map<string, number>
   /** Le couple phase × rôle a déjà été réparti (ou saisi à la main). */
   spread: (roleId: string) => boolean
@@ -570,7 +703,7 @@ function PrestationRows({
       <tr className="presta-row">
         <td>
           <div className="presta-label">
-            <button type="button" className="disclosure" onClick={onToggle} aria-expanded={open} title="Coûts hors équipe">
+            <button type="button" className="disclosure" onClick={onToggle} aria-expanded={open} title="Détails : répartition, phase, coûts hors équipe">
               {open ? '▾' : '▸'}
             </button>
             {editable ? (
@@ -583,23 +716,28 @@ function PrestationRows({
         </td>
         {roles.map((r) => {
           const days = f.byRole[r.id] ?? 0
+          const fte = unit === 'fte' && wd > 0
+          const shown = showLoad(days, unit, wd)
           return (
-            <td key={r.id} className="num role-col">
+            <td key={r.id} className="num role-col" title={fte && days ? `${fmtNum(days)} j sur ${wd} j ouvrés` : undefined}>
               {editable ? (
                 <Field
-                  value={days ? fmtNum(days) : ''}
+                  value={days ? fmtNum(shown) : ''}
                   placeholder="·"
-                  onCommit={(v) => act(setLoadLine(versionId, row.id, r.id, v.trim() ? parseNum(v) : 0))}
-                  validate={validDays}
-                  ariaLabel={`${r.code} ${row.label}`}
+                  onCommit={(v) => {
+                    const n = v.trim() ? parseNum(v) : 0
+                    return act(setLoadLine(versionId, row.id, r.id, fte ? fteToDays(n, wd) : n))
+                  }}
+                  validate={fte ? validFte : validDays}
+                  ariaLabel={`${r.code} ${row.label}${fte ? ' (ETP)' : ''}`}
                   className="num"
                 />
               ) : days ? (
-                fmtNum(days)
+                fmtNum(shown)
               ) : (
                 <span className="muted">·</span>
               )}
-              <Delta value={days} ref_={ref_ ? (ref_.figures.byRole[r.id] ?? 0) : undefined} />
+              <Delta value={shown} ref_={ref_ ? showLoad(ref_.figures.byRole[r.id] ?? 0, unit, wd) : undefined} />
               {spread(r.id) && Math.abs((planned.get(lineKey(row.id, r.id)) ?? 0) - days) > 0.001 && (
                 <span
                   className="plan-gap"
@@ -651,6 +789,45 @@ function PrestationRows({
       </tr>
       {open && (
         <>
+          {roles.some((r) => (f.byRole[r.id] ?? 0) > 0) && (
+            <tr className="sub-row">
+              <td colSpan={roles.length + 7}>
+                <div className="form-row indent2 strategy-row">
+                  <span className="muted">Répartition :</span>
+                  {roles
+                    .filter((r) => (f.byRole[r.id] ?? 0) > 0)
+                    .map((r) => {
+                      const s = strategyOf(r.id)
+                      const roleLabel = STRATEGIES.find((x) => x.value === s.role)?.label
+                      return (
+                        <label key={r.id} className="inline">
+                          <strong>{r.code}</strong>
+                          {editable ? (
+                            <select
+                              className={`field boxed${s.chosen ? ' chosen' : ''}`}
+                              value={s.chosen ?? ''}
+                              aria-label={`Mode de répartition ${r.code} ${row.label}`}
+                              onChange={(e) =>
+                                act(setLoadLineStrategy(versionId, row.id, r.id, (e.target.value || null) as Strategy | null))
+                              }
+                            >
+                              <option value="">Mode du rôle ({roleLabel})</option>
+                              {STRATEGIES.map((x) => (
+                                <option key={x.value} value={x.value} title={x.hint}>
+                                  {x.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span>{STRATEGIES.find((x) => x.value === (s.chosen ?? s.role))?.label}{s.chosen ? '' : ' (mode du rôle)'}</span>
+                          )}
+                        </label>
+                      )
+                    })}
+                </div>
+              </td>
+            </tr>
+          )}
           {editable && (
             <tr className="sub-row">
               <td colSpan={roles.length + 7}>

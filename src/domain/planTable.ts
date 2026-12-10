@@ -1,4 +1,5 @@
 import type { IsoDate } from './dates'
+import type { Strategy } from './allocation'
 import { workingDays } from './holidays'
 import { averageCjm, margin, type CjmEntry } from './valuation'
 
@@ -15,6 +16,8 @@ export type VersionContent = {
   budgets: Map<string, number>
   /** `${prestationId}|${roleId}` → jours. */
   lines: Map<string, number>
+  /** `${prestationId}|${roleId}` → mode de répartition choisi sur la ligne (absent : celui du rôle). */
+  strategies?: Map<string, Strategy>
   extraCosts: ExtraCostLine[]
 }
 

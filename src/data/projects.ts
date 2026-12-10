@@ -2,6 +2,7 @@
 import { addDays, addWeeks, diffDays, type IsoDate } from '../domain/dates'
 import { generateSprints } from '../domain/planning'
 import { select, selectOne, write, writeTx } from './sql'
+import { editableVersionSql } from './versionLock'
 import type {
   Cjm,
   KeyDate,
@@ -136,9 +137,9 @@ export async function getProjectSettings(projectId: string): Promise<ProjectSett
 
 // ───────────── Phases ─────────────
 
-/** Marque « à refaire » la répartition des rôles d'une phase dans le brouillon. */
+/** Marque « à refaire » la répartition des rôles d'une phase dans les versions modifiables. */
 const MARK_PHASE_STALE = `update plan_allocation set status = 'stale', updated_at = now()
-  where phase_id = $1 and version_id in (select id from plan_version where status = 'draft')`
+  where phase_id = $1 and version_id in (select v.id from plan_version v where ${editableVersionSql('v')})`
 
 export function addPhase(projectId: string, name: string, start_date: IsoDate, end_date: IsoDate): Promise<void> {
   return write(

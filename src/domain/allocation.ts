@@ -263,6 +263,60 @@ function ventilate(plan: Plan, lines: AllocInput['lines'], total: number): Alloc
   return cells
 }
 
+export type LinesAllocInput = Omit<AllocInput, 'strategy' | 'lines'> & {
+  /** Lignes de charge du rôle dans la phase, dans l'ordre des prestations, chacune avec son mode. */
+  lines: { prestationId: string; days: number; strategy: Strategy }[]
+}
+
+export type LinesAllocResult = AllocResult | { ok: false; error: string; prestationId: string }
+
+/**
+ * Répartition d'un couple phase × rôle prestation par prestation (SPEC §4.2) :
+ * chaque ligne de charge est placée avec son propre mode, dans l'ordre des
+ * prestations. Les ressources génériques sont partagées : une prestation
+ * utilise d'abord la capacité laissée libre (1 j/jour, absences déduites) par
+ * les précédentes, puis ajoute des ressources de rang supérieur si besoin.
+ */
+export function allocateLines(input: LinesAllocInput): LinesAllocResult {
+  const max = input.maxResources ?? 30
+  // Rang → date → jours occupés (absences, puis charge déjà placée dans la phase).
+  const busy = new Map<number, Map<IsoDate, number>>()
+  for (const [rank, days] of input.absences ?? []) busy.set(rank, new Map(days))
+  const busyOn = (rank: number, d: IsoDate) => Q(busy.get(rank)?.get(d) ?? 0)
+  const cells: AllocCell[] = []
+  let top = 0 // plus haut rang utilisé dans la phase
+
+  for (const line of input.lines) {
+    if (Q(line.days) === 0) continue
+    // Ressources candidates : celles déjà utilisées qui ont encore de la place, puis de nouvelles.
+    const candidates: number[] = []
+    for (let r = 1; r <= top; r++) if (input.workingDays.some((d) => busyOn(r, d) < 4)) candidates.push(r)
+    for (let r = top + 1; r <= max; r++) candidates.push(r)
+    if (candidates.length === 0) {
+      return { ok: false, error: `Impossible de placer ${line.days} j avec ${max} ressources au plus.`, prestationId: line.prestationId }
+    }
+
+    const res = allocate({
+      strategy: line.strategy,
+      workingDays: input.workingDays,
+      lines: [{ prestationId: line.prestationId, days: line.days }],
+      absences: new Map(candidates.map((r, i) => [i + 1, busy.get(r) ?? new Map<IsoDate, number>()])),
+      maxResources: candidates.length,
+    })
+    if (!res.ok) return { ok: false, error: res.error, prestationId: line.prestationId }
+
+    for (const c of res.cells) {
+      const rank = candidates[c.rank - 1]
+      cells.push({ ...c, rank })
+      const m = busy.get(rank) ?? new Map<IsoDate, number>()
+      m.set(c.date, (m.get(c.date) ?? 0) + c.days)
+      busy.set(rank, m)
+      top = Math.max(top, rank)
+    }
+  }
+  return { ok: true, resourceCount: top, cells }
+}
+
 /**
  * Jours d'absence d'une ressource générique répartis uniformément sur une
  * période (décision 2 : sa période de présence) : jours entiers espacés
