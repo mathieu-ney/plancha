@@ -131,6 +131,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       staffedParts.set(k, parts)
       if (role) add(roleStaffed, `${role}|${s.date}`, s.days)
       add(prestaStaffed, `${s.prestation_id}|${s.date}`, s.days)
+      add(prestaStaffed, `${prestaById.get(s.prestation_id)?.phase_id}|${s.date}`, s.days) // total de la phase
       personPresta.add(`${s.person_id}|${s.prestation_id}`)
     }
     const rolePlan = new Map<string, number>() // rôle|date
@@ -148,6 +149,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       if (!keep(p.prestation_id)) continue
       add(rolePlan, `${g.role_id}|${p.date}`, p.days)
       add(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
+      add(prestaPlan, `${prestaById.get(p.prestation_id)?.phase_id}|${p.date}`, p.days) // total de la phase
       const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
       if (left > 0.001) {
         add(remaining, `${g.id}|${p.date}`, left)
@@ -292,7 +294,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     }
   } else {
     for (const grp of prestaGroups) {
-      if (collapsed.has(grp.presta.id)) continue
+      if (collapsed.has(grp.phase.id) || collapsed.has(grp.presta.id)) continue
       for (const m of grp.people) rowKeys.push(`p:${m.person.id}@${grp.presta.id}`)
       for (const g of grp.generics) rowKeys.push(`g:${g.id}@${grp.presta.id}`)
     }
@@ -702,7 +704,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       )}
 
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
-        <table className={`cal ${scale === 'day' ? '' : 'agg'}`}>
+        <table className={`cal ${scale === 'day' ? '' : 'agg'}${grouping === 'prestation' ? ' by-presta' : ''}`}>
           {scale === 'day' ? (
             <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)}
             onRangeClick={(period, e) => sel.selectCols(period, e)}
@@ -792,7 +794,41 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               )
             })}
             {grouping === 'prestation' &&
-              prestaGroups.map((grp) => {
+              phases.map((ph) => {
+                const groups = prestaGroups.filter((g) => g.phase.id === ph.id)
+                if (groups.length === 0) return null
+                const phaseFolded = collapsed.has(ph.id)
+                const people = new Set(groups.flatMap((g) => g.people.map((m) => m.person.id))).size
+                return (
+                  <Fragment key={ph.id}>
+                    <tr className="role-row phase-group">
+                      <th className="sticky">
+                        <span className="role-head">
+                          <button
+                            type="button"
+                            className={`role-fold${phaseFolded ? ' folded' : ''}`}
+                            title={phaseFolded ? 'Déplier' : 'Replier'}
+                            aria-expanded={!phaseFolded}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleRole(ph.id)
+                            }}
+                          >
+                            ▾
+                          </button>
+                          <span className="role-name" title={`${ph.name} · ${fmtShort(ph.start_date)} → ${fmtShort(ph.end_date)}`}>
+                            <strong>{ph.name}</strong>{' '}
+                            <span className="muted">
+                              {fmtShort(ph.start_date)} → {fmtShort(ph.end_date)}
+                            </span>
+                          </span>
+                          <small className="role-count">{people ? `${people} pers.` : 'Personne'}</small>
+                        </span>
+                      </th>
+                      {groupCells((d) => model.prestaPlan.get(`${ph.id}|${d}`) ?? 0, (d) => model.prestaStaffed.get(`${ph.id}|${d}`) ?? 0)}
+                    </tr>
+                    {!phaseFolded &&
+                      groups.map((grp) => {
                 const folded = collapsed.has(grp.presta.id)
                 const id = grp.presta.id
                 return (
@@ -813,7 +849,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                             ▾
                           </button>
                           <span className="role-name" title={`${grp.presta.label} · ${grp.phase.name}`}>
-                            <strong>{grp.presta.label}</strong> <span className="muted">{grp.phase.name}</span>
+                            <strong>{grp.presta.label}</strong>
                           </span>
                           <small className="role-count">{grp.people.length ? `${grp.people.length} pers.` : 'Personne'}</small>
                         </span>
@@ -831,6 +867,9 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                         <td colSpan={colCount} className="muted" />
                       </tr>
                     )}
+                  </Fragment>
+                )
+                      })}
                   </Fragment>
                 )
               })}

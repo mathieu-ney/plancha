@@ -131,6 +131,9 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       if ((filter && l.prestation_id !== filter) || !inWindow.has(l.date)) continue
       const k = `${grouping === 'role' ? roleOf.get(l.generic_resource_id) : l.prestation_id}|${mondayOf(l.date)}`
       m.set(k, (m.get(k) ?? 0) + l.days)
+      // Par prestation, total de la phase aussi (clé phase|lundi).
+      const ph = grouping === 'prestation' ? prestaById.get(l.prestation_id)?.phase_id : undefined
+      if (ph) m.set(`${ph}|${mondayOf(l.date)}`, (m.get(`${ph}|${mondayOf(l.date)}`) ?? 0) + l.days)
     }
     return m
   }
@@ -213,7 +216,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
   } else {
     for (const g of prestaGroups) {
-      if (!collapsed.has(g.presta.id)) for (const r of g.resources) rowKeys.push(`g:${r.id}@${g.presta.id}`)
+      if (!collapsed.has(g.phase.id) && !collapsed.has(g.presta.id)) for (const r of g.resources) rowKeys.push(`g:${r.id}@${g.presta.id}`)
     }
   }
   const sel = useGridSelection(rowKeys, days)
@@ -443,7 +446,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       )}
 
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
-        <table className="cal">
+        <table className={`cal${grouping === 'prestation' ? ' by-presta' : ''}`}>
           <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)}
             onRangeClick={(period, e) => sel.selectCols(period, e)}
           />
@@ -525,7 +528,40 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               )
             })}
             {grouping === 'prestation' &&
-              prestaGroups.map((g) => {
+              phases.map((ph) => {
+                const groups = prestaGroups.filter((g) => g.phase.id === ph.id)
+                if (groups.length === 0) return null
+                const phaseFolded = collapsed.has(ph.id)
+                return (
+                  <Fragment key={ph.id}>
+                    <tr className="role-row phase-group">
+                      <th className="sticky">
+                        <span className="role-head">
+                          <button
+                            type="button"
+                            className={`role-fold${phaseFolded ? ' folded' : ''}`}
+                            title={phaseFolded ? 'Déplier' : 'Replier'}
+                            aria-expanded={!phaseFolded}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              toggleRole(ph.id)
+                            }}
+                          >
+                            ▾
+                          </button>
+                          <span className="role-name" title={`${ph.name} · ${fmtShort(ph.start_date)} → ${fmtShort(ph.end_date)}`}>
+                            <strong>{ph.name}</strong>{' '}
+                            <span className="muted">
+                              {fmtShort(ph.start_date)} → {fmtShort(ph.end_date)}
+                            </span>
+                          </span>
+                          <small className="role-count">{fmtNum(groups.reduce((t, g) => t + g.days, 0))} j</small>
+                        </span>
+                      </th>
+                      {weekCells(ph.id)}
+                    </tr>
+                    {!phaseFolded &&
+                      groups.map((g) => {
                 const folded = collapsed.has(g.presta.id)
                 return (
                   <Fragment key={g.presta.id}>
@@ -545,7 +581,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                             ▾
                           </button>
                           <span className="role-name" title={`${g.presta.label} · ${g.phase.name}`}>
-                            <strong>{g.presta.label}</strong> <span className="muted">{g.phase.name}</span>
+                            <strong>{g.presta.label}</strong>
                           </span>
                           <small className="role-count">{fmtNum(g.days)} j</small>
                         </span>
@@ -561,6 +597,9 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                         </td>
                       </tr>
                     )}
+                  </Fragment>
+                )
+                      })}
                   </Fragment>
                 )
               })}
