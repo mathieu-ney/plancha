@@ -20,6 +20,7 @@ import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
 import { parseNum, showToast } from '../ui/actions'
 import { CalendarHead, CalendarNav, GroupingToggle } from '../ui/calendar'
+import { Hint } from '../ui/components'
 import {
   dayClass as dayClassOf,
   defaultRepeatUntil,
@@ -605,8 +606,15 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         <span className="muted">
           {ref ? (
             <>
-              Comparé au plan <strong>V{ref.number}</strong>
-              {ref.label ? ` · ${ref.label}` : ''} (version de référence, enregistrée le {fmtShort(ref.saved_at!.slice(0, 10))})
+              Plan <strong>V{ref.number}</strong>
+              {ref.label ? ` · ${ref.label}` : ''}{' '}
+              <Hint
+                title="Plan de référence"
+                rules={[
+                  `Version de référence du plan, enregistrée le ${fmtShort(ref.saved_at!.slice(0, 10))} : le staffing s'y compare.`,
+                  'Elle se modifie dans l’écran Plan de charge.',
+                ]}
+              />
             </>
           ) : (
             'Aucune version du plan enregistrée'
@@ -614,7 +622,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         </span>
         <span className="actions">
           <span className={`chip ${saving ? 'warn' : 'ok'}`} title="Le staffing n'est pas versionné : chaque modification est enregistrée aussitôt.">
-            {saving ? 'Enregistrement…' : '✓ Enregistré automatiquement'}
+            {saving ? 'Enregistrement…' : '✓ Enregistré'}
           </span>
         </span>
       </div>
@@ -669,7 +677,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
 
       {filter && (
         <div className="notice ok">
-          Filtre « {label} » : les cellules ne montrent que la part de cette prestation, et toute saisie lui est imputée.
+          Filtre « {label} »
+          <Hint rules={['Les cellules ne montrent que la part de cette prestation.', 'Toute saisie lui est imputée.']} />
         </div>
       )}
 
@@ -901,11 +910,23 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         <span>
           <i className="sw elsewhere" /> chargé sur un autre projet
         </span>
-        <span className="muted">
-          {scale === 'day'
-            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Retour arrière retire 0,25 j, Suppr remet à 0. Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.'
-            : 'Écart au plan : + staffé en trop, − manquant.'}
-        </span>
+        {scale === 'day' ? (
+          <span className="muted legend-help">
+            Saisie
+            <Hint
+              up
+              title="Saisie"
+              rules={[
+                'Cliquer-glisser pour sélectionner.',
+                'Double-clic, Entrée ou un chiffre pour saisir (0,25 → 1).',
+                'Retour arrière retire 0,25 j ; Suppr remet à 0.',
+                'Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.',
+              ]}
+            />
+          </span>
+        ) : (
+          <span className="muted">Écart au plan : + en trop, − manquant</span>
+        )}
       </div>
     </div>
   )

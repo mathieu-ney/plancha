@@ -731,3 +731,16 @@ table.cal thead tr.h-week th.on.selectable:hover, table.cal thead tr.h-phase th.
 table.cal thead .sprint-link.selectable { cursor: pointer; border-radius: 3px; }
 table.cal thead .sprint-link.selectable:hover { color: var(--accent); text-decoration: underline; }
 .unit-row { gap: 8px; margin: 0 0 8px; font-size: 12px; }
+/* Aide « ? » au survol */
+.hint { position: relative; display: inline-flex; vertical-align: middle; }
+.hint-btn { width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--text-3); font-size: 10px; font-weight: 700; line-height: 14px; padding: 0; cursor: help; }
+.hint-btn:hover, .hint-btn:focus-visible { color: var(--accent-ink); border-color: var(--accent); }
+.hint-pop { display: none; position: absolute; left: -8px; top: calc(100% + 6px); z-index: 30; width: max-content; max-width: 360px; padding: 8px 12px; border-radius: var(--radius); background: var(--text); color: var(--surface); font-size: 12px; font-weight: 400; line-height: 1.45; white-space: normal; text-align: left; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
+.hint.up .hint-pop { top: auto; bottom: calc(100% + 6px); }
+.hint-pop strong { display: block; margin-bottom: 4px; font-weight: 650; }
+.hint-pop ul { margin: 0; padding-left: 16px; }
+.hint-pop li + li { margin-top: 3px; }
+.hint:hover .hint-pop, .hint:focus-within .hint-pop { display: block; }
+.legend-help { display: inline-flex; align-items: center; gap: 5px; }
+.version-info .hint { margin-left: -2px; }
+.notice .hint { margin-left: 4px; }

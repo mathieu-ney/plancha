@@ -34,7 +34,7 @@ import { buildPlanTable, findRow, lineKey, type Figures, type PlanTable, type Pr
 import { isEditable } from '../domain/versionLock'
 import { PlanCalendar } from './PlanCalendar'
 import { act, confirmAction, fmtEur, parseNum } from '../ui/actions'
-import { Field, IconButton } from '../ui/components'
+import { Field, Hint, IconButton } from '../ui/components'
 import { useQuery } from '../ui/hooks'
 
 const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)
@@ -287,22 +287,42 @@ function VersionBar({
         {selected?.status === 'saved' ? (
           <>
             <span className={`chip ${selected.edit_state === 'open' ? 'accent' : ''}`}>
-              {selected.edit_state === 'open' ? '' : '🔒 '}Enregistrée le{' '}
-              {selected.saved_at ? fmtShort(selected.saved_at.slice(0, 10)) : '?'}
+              {selected.edit_state === 'open' ? 'Modifiable' : selected.edit_state === 'frozen' ? '🔒 Figée' : '🔒 Lecture seule'}
             </span>
-            {selected.label && <span>{selected.label}</span>}
-            <span className="muted">
-              {selected.edit_state === 'open'
-                ? "· modifiable tant qu'aucun staffing ni réalisé n'est saisi ; les modifications s'appliquent tout de suite aux synthèses"
-                : selected.edit_state === 'frozen'
-                  ? '· figée : du staffing ou du réalisé est saisi. « Nouvelle version » pour la faire évoluer'
-                  : '· lecture seule'}
-            </span>
+            <Hint
+              title={selected.edit_state === 'open' ? 'Version modifiable' : selected.edit_state === 'frozen' ? 'Version figée' : 'Ancienne version'}
+              rules={
+                selected.edit_state === 'open'
+                  ? [
+                      'Version de référence : le staffing et les synthèses s’y comparent.',
+                      'Modifiable tant qu’aucun staffing ni réalisé n’est saisi sur le projet.',
+                      'Les modifications s’appliquent tout de suite aux synthèses.',
+                    ]
+                  : selected.edit_state === 'frozen'
+                    ? [
+                        'Du staffing ou du réalisé est saisi : la version de référence ne se modifie plus.',
+                        '« Nouvelle version » crée un brouillon à partir d’elle pour la faire évoluer.',
+                      ]
+                    : ['Une version plus récente existe : celle-ci est conservée pour comparaison.']
+              }
+            />
+            <span className="muted">Enregistrée le {selected.saved_at ? fmtShort(selected.saved_at.slice(0, 10)) : '?'}</span>
+            {selected.label && <span>· {selected.label}</span>}
           </>
         ) : (
-          <span className="chip accent">Brouillon : sans effet sur le staffing ni les synthèses tant qu'il n'est pas enregistré</span>
+          <>
+            <span className="chip accent">Brouillon</span>
+            <Hint
+              title="Brouillon"
+              rules={[
+                'Sans effet sur le staffing ni les synthèses tant qu’il n’est pas enregistré.',
+                '« Enregistrer la version » en fait la version de référence.',
+                'Elle reste ensuite modifiable tant qu’aucun staffing ni réalisé n’est saisi.',
+              ]}
+            />
+          </>
         )}
-        {compare && <span className="muted">· écarts affichés par rapport à la V{compare.number}</span>}
+        {compare && <span className="muted">· écarts vs V{compare.number}</span>}
       </div>
     </div>
   )
@@ -389,11 +409,15 @@ function PlanGrid({
           ETP
         </button>
       </div>
-      {unit === 'fte' && (
-        <span className="muted">
-          1 ETP = 5 j/semaine sur la phase (hors fériés) · Total projet : somme des ETP des phases · Jours, coûts : en jours et €
-        </span>
-      )}
+      <Hint
+        title="Saisie en ETP"
+        rules={[
+          '1 ETP = 5 j par semaine sur la phase de la prestation, jours fériés exclus.',
+          'Le plan reste enregistré en jours, au 0,25 j près.',
+          'Ligne de phase : ETP de la phase ; Total projet : somme des ETP des phases.',
+          'Les colonnes Jours et coûts restent en jours et en €.',
+        ]}
+      />
     </div>
     <div className="card plan-grid-wrap">
       <table className="t plan-grid">

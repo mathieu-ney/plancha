@@ -37,7 +37,7 @@ import {
 import { SelectionBar } from '../ui/grid'
 import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
-import { Field } from '../ui/components'
+import { Field, Hint } from '../ui/components'
 
 type Props = {
   settings: ProjectSettings
@@ -500,7 +500,8 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       </div>
       {filter && (
         <div className="notice ok">
-          Filtre « {label} » : les cellules ne montrent que la part de cette prestation, et toute retouche lui est imputée.
+          Filtre « {label} »
+          <Hint rules={['Les cellules ne montrent que la part de cette prestation.', 'Toute retouche lui est imputée.']} />
         </div>
       )}
 
@@ -712,13 +713,23 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         <span>
           <i className="sw absent" /> absence
         </span>
-        <span className="muted">
-          {editable
-            ? 'Cliquer-glisser pour sélectionner ; double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Retour arrière retire 0,25 j, Suppr remet à 0 ; Entrée valide, Échap annule. Par prestation, une retouche est imputée à la prestation du groupe ; par rôle sans filtre, à la prestation qui en manque le plus.'
-            : version.edit_state === 'frozen'
-              ? 'Version figée (staffing ou réalisé saisi) : lecture seule.'
-              : 'Version enregistrée : lecture seule.'}
-        </span>
+        {editable ? (
+          <span className="muted legend-help">
+            Saisie
+            <Hint
+              up
+              title="Saisie"
+              rules={[
+                'Cliquer-glisser pour sélectionner.',
+                'Double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Entrée valide, Échap annule.',
+                'Retour arrière retire 0,25 j ; Suppr remet à 0.',
+                'Par prestation, une retouche est imputée à la prestation du groupe ; par rôle sans filtre, à la prestation qui en manque le plus.',
+              ]}
+            />
+          </span>
+        ) : (
+          <span className="muted">Lecture seule</span>
+        )}
       </div>
     </div>
   )

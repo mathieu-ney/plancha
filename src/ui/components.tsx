@@ -157,3 +157,25 @@ export function IconButton({
     </button>
   )
 }
+
+/**
+ * Aide « ? » : les règles s'affichent au survol ou au focus clavier, pour garder
+ * les écrans sobres. `rules` : une règle par ligne ; `up` : bulle au-dessus.
+ */
+export function Hint({ title, rules, up }: { title?: string; rules: ReactNode[]; up?: boolean }) {
+  return (
+    <span className={`hint${up ? ' up' : ''}`}>
+      <button type="button" className="hint-btn" aria-label={title ? `Aide : ${title}` : 'Aide'}>
+        ?
+      </button>
+      <span className="hint-pop" role="tooltip">
+        {title && <strong>{title}</strong>}
+        <ul>
+          {rules.map((r, i) => (
+            <li key={i}>{r}</li>
+          ))}
+        </ul>
+      </span>
+    </span>
+  )
+}
