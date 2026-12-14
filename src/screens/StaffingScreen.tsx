@@ -638,7 +638,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
 
       <div className="cal-toolbar">
         {scale === 'day' ? (
-          <CalendarNav start={start} setStart={setStart} days={days} phases={phases} />
+          <CalendarNav start={start} setStart={setStart} days={days} phases={phases} arrowKeys={sel.cells().length === 0} />
         ) : (
           <span className="muted">Lecture seule : totaux de jours par {scale === 'phase' ? 'phase' : scale}. Cliquer une colonne l'ouvre au jour.</span>
         )}

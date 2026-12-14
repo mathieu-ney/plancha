@@ -565,7 +565,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         />
       )}
       <div className="cal-toolbar">
-        <CalendarNav start={start} setStart={setStart} days={days} phases={phases} />
+        <CalendarNav start={start} setStart={setStart} days={days} phases={phases} arrowKeys={sel.cells().length === 0} />
         <div className="form-row" style={{ gap: 6 }}>
           <GroupingToggle value={grouping} onChange={setGrouping} />
           {grouping === 'role' && <label className="inline">

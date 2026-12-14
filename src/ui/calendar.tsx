@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react'
+import { useEffect, useRef, type MouseEvent } from 'react'
 /**
  * Éléments communs aux calendriers (Plan de charge, Staffing) : navigation par
  * semaines et en-têtes mois · phase · sprint · semaine · jour.
@@ -16,26 +16,48 @@ export function CalendarNav({
   setStart,
   days,
   phases,
+  arrowKeys = true,
 }: {
   start: IsoDate
   setStart: (d: IsoDate) => void
   days: IsoDate[]
   phases: ProjectSettings['phases']
+  /** Flèches gauche / droite du clavier : semaine précédente / suivante (quand aucune cellule n'est sélectionnée). */
+  arrowKeys?: boolean
 }) {
   // Une fenêtre = les semaines visibles (leur nombre suit la largeur disponible).
   const weeks = Math.max(1, Math.round(days.length / 5))
+  const latest = useRef({ start, setStart })
+  latest.current = { start, setStart }
+  useEffect(() => {
+    if (!arrowKeys) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
+      if (document.querySelector('.modal-backdrop')) return
+      e.preventDefault()
+      // Appuis rapprochés (touche maintenue) : chacun compte, même avant le rendu suivant.
+      const next = addWeeks(latest.current.start, e.key === 'ArrowLeft' ? -1 : 1)
+      latest.current.start = next
+      latest.current.setStart(next)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [arrowKeys])
   return (
     <div className="form-row" style={{ gap: 4 }}>
       <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -weeks))} title="Période précédente">
         «
       </button>
-      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -1))} title="Semaine précédente">
+      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, -1))} title="Semaine précédente (flèche gauche)">
         ‹
       </button>
       <button type="button" className="btn small" onClick={() => setStart(mondayOf(todayIso()))}>
         Aujourd'hui
       </button>
-      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, 1))} title="Semaine suivante">
+      <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, 1))} title="Semaine suivante (flèche droite)">
         ›
       </button>
       <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, weeks))} title="Période suivante">
