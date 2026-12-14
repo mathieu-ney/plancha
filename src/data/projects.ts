@@ -18,7 +18,7 @@ import type {
 } from './types'
 
 const PROJECT_COLS = `id, name, start_date::text as start_date, end_date::text as end_date,
-  margin_threshold::float8 as margin_threshold`
+  margin_threshold::float8 as margin_threshold, leave_rate::float8 as leave_rate`
 
 // ───────────── Projets ─────────────
 
@@ -54,13 +54,14 @@ export function createProject(name: string, start_date: IsoDate, end_date: IsoDa
 
 export function updateProject(
   id: string,
-  patch: Partial<Pick<Project, 'name' | 'start_date' | 'end_date' | 'margin_threshold'>>,
+  patch: Partial<Pick<Project, 'name' | 'start_date' | 'end_date' | 'margin_threshold' | 'leave_rate'>>,
 ): Promise<void> {
   return write(
     `update project set name = coalesce($2, name), start_date = coalesce($3, start_date),
-       end_date = coalesce($4, end_date), margin_threshold = coalesce($5, margin_threshold)
+       end_date = coalesce($4, end_date), margin_threshold = coalesce($5, margin_threshold),
+       leave_rate = coalesce($6, leave_rate)
      where id = $1`,
-    [id, patch.name?.trim() ?? null, patch.start_date ?? null, patch.end_date ?? null, patch.margin_threshold ?? null],
+    [id, patch.name?.trim() ?? null, patch.start_date ?? null, patch.end_date ?? null, patch.margin_threshold ?? null, patch.leave_rate ?? null],
   )
 }
 

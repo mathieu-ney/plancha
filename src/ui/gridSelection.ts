@@ -307,7 +307,10 @@ export type GridAdapter<S> = {
   /** Identifiant à écrire pour une ligne modifiable (personne, ressource), sinon null. */
   targetOf: (row: string) => string | null
   labelOf: (target: string) => string
-  paste: (cells: { target: string; date: IsoDate; days: number }[], dryRun: boolean) => Promise<PasteOutcome<S>>
+  /** `clear` : effacement par Suppr (le calendrier du plan retire aussi les congés des cellules). */
+  paste: (cells: { target: string; date: IsoDate; days: number }[], dryRun: boolean, opts?: { clear?: boolean }) => Promise<PasteOutcome<S>>
+  /** Congés saisis à la main (« C ») : absent si le calendrier n'en a pas. */
+  absence?: (cells: { target: string; date: IsoDate }[], days: number) => Promise<PasteOutcome<S>>
   restore: (snapshot: S) => Promise<void>
   /** Ouvre la saisie d'une cellule (Entrée, F2 ou frappe d'un chiffre). */
   edit: (row: string, col: string, initial?: string) => void
@@ -324,7 +327,18 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
   }
 
   /** Écrit des cellules (indices de ligne) ; garde l'instantané pour Ctrl + Z. */
-  const apply = async (writes: CellValue[], nothing = 'Rien à coller sur ces lignes (non modifiables).') => {
+  /** Lance une écriture ; garde l'instantané pour Ctrl + Z. */
+  const run = async (p: () => Promise<PasteOutcome<S>>) => {
+    try {
+      const r = await a.track(p())
+      if (r.changed > 0) setUndo((u) => [...u.slice(-19), r.snapshot])
+      report(r)
+    } catch (e) {
+      showToast(friendlyError(e), 'error')
+    }
+  }
+
+  const apply = async (writes: CellValue[], nothing = 'Rien à coller sur ces lignes (non modifiables).', opts?: { clear?: boolean }) => {
     const cells = writes
       .map((w) => ({ target: a.targetOf(a.rows[w.row]), date: w.date, days: w.value }))
       .filter((c): c is { target: string; date: IsoDate; days: number } => c.target !== null)
@@ -332,13 +346,20 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
       showToast(nothing, 'error')
       return
     }
-    try {
-      const r = await a.track(a.paste(cells, false))
-      if (r.changed > 0) setUndo((u) => [...u.slice(-19), r.snapshot])
-      report(r)
-    } catch (e) {
-      showToast(friendlyError(e), 'error')
-    }
+    await run(() => a.paste(cells, false, opts))
+  }
+
+  /** « C » (1 j) ou « 0,5C » sur les cellules sélectionnées ; 0 retire le congé. */
+  const markAbsence = async (days: number) => {
+    const absence = a.absence
+    if (!absence) return
+    if (!a.canPaste) return showToast('La saisie se fait à l’échelle Jour, sur un calendrier modifiable.', 'error')
+    const cells = sel
+      .cells()
+      .map((c) => ({ target: a.targetOf(c.row), date: c.col }))
+      .filter((c): c is { target: string; date: IsoDate } => c.target !== null)
+    if (cells.length === 0) return showToast('Pas de congé sur ces lignes (non modifiables).', 'error')
+    await run(() => absence(cells, days))
   }
 
   const blockOfSelection = () =>
@@ -387,9 +408,11 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
       .cells()
       .filter((c) => a.rows.includes(c.row) && a.targetOf(c.row) !== null)
       .map((c) => ({ row: a.rows.indexOf(c.row), date: c.col, value: a.valueOf(c.row, c.col) }))
-    const writes = eraseWrites(cells, mode)
+    // Suppr remet tout à 0 (congés compris) : même les cellules déjà vides passent, pour leurs congés.
+    const writes =
+      mode === 'clear' && a.absence ? cells.map((c) => ({ row: c.row, date: c.date, value: 0 })) : eraseWrites(cells, mode)
     if (cells.length > 0 && writes.length === 0) return
-    await apply(writes, 'Rien à effacer sur ces lignes (non modifiables).')
+    await apply(writes, 'Rien à effacer sur ces lignes (non modifiables).', { clear: mode === 'clear' })
   }
 
   const undoLast = async () => {
@@ -430,6 +453,9 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
     } else if (sel.active && !mod && /^[0-9,.]$/.test(e.key)) {
       e.preventDefault()
       a.edit(sel.active.row, sel.active.col, e.key)
+    } else if (sel.active && !mod && a.absence && (e.key === 'c' || e.key === 'C')) {
+      e.preventDefault()
+      void markAbsence(1)
     }
   }
 
@@ -462,7 +488,7 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
 
   const repeat = async (until: IsoDate) => apply(repeatWrites(until).writes)
 
-  return { onKeyDown, copy, paste, undoLast, undoCount: undo.length, stats, canRepeat, previewRepeat, repeat }
+  return { onKeyDown, copy, paste, undoLast, undoCount: undo.length, stats, canRepeat, previewRepeat, repeat, markAbsence }
 }
 
 export type GridClipboard = ReturnType<typeof useGridClipboard>

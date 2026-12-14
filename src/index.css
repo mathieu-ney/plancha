@@ -336,6 +336,11 @@ table.cal td.cell.q1 { background: #eee8fe; }
 table.cal td.cell.q2 { background: #ded2fc; }
 table.cal td.cell.q3 { background: #cdbdfa; }
 table.cal td.cell.absent { background: #f9cfdc; color: #7a1f3d; font-weight: 600; }
+/* Congé calculé : rose clair ; saisi à la main : rose plus soutenu. */
+table.cal td.cell.absent:not(.manual) { background: #fbe3ea; }
+table.cal td.cell.absent .leave { font-weight: 700; }
+.rate-input { display: inline-flex; align-items: center; gap: 3px; }
+.rate-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; }
 table.cal td.cell.empty .dot { display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: #c9ccd4; color: transparent; overflow: hidden; vertical-align: middle; line-height: 0; }
 table.cal td.past:not(.holiday) { opacity: .72; }
 table.cal td.today { box-shadow: inset 2px 0 0 var(--accent); }

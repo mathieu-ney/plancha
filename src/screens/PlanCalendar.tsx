@@ -6,7 +6,7 @@ import {
   resetPhaseRole,
   restorePlannedCells,
   restoreSpread,
-  setGenericAbsence,
+  setPlannedAbsences,
   setPlannedCell,
   setLoadLineStrategy,
   spreadPending,
@@ -21,9 +21,7 @@ import {
   type ProjectSettings,
   type Strategy,
 } from '../data'
-import { spreadAbsence } from '../domain/allocation'
 import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
-import { workingDays } from '../domain/holidays'
 import type { VersionContent } from '../domain/planTable'
 import { isEditable } from '../domain/versionLock'
 import { act, confirmAction, parseNum, showToast } from '../ui/actions'
@@ -40,7 +38,7 @@ import {
 import { SelectionBar } from '../ui/grid'
 import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
-import { Field, Hint } from '../ui/components'
+import { Hint } from '../ui/components'
 import { Modal } from '../ui/modal'
 
 type Props = {
@@ -134,11 +132,39 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   // Prestation dont la fenêtre « Répartir » est ouverte.
   const [spreading, setSpreading] = useState<string | null>(null)
 
-  // Absences des ressources génériques (réparties sur la période du projet).
+  // Absences des ressources génériques, jour par jour : ressource → date → absence.
   const absences = useMemo(() => {
-    const period = workingDays(project.start_date, project.end_date, holidays)
-    return new Map(cal.resources.map((r) => [r.id, spreadAbsence(r.absence_days, period)]))
-  }, [cal.resources, project, holidays])
+    const m = new Map<string, Map<IsoDate, { days: number; manual: boolean }>>()
+    for (const a of cal.absences) {
+      const r = m.get(a.generic_resource_id) ?? new Map<IsoDate, { days: number; manual: boolean }>()
+      r.set(a.date, { days: a.days, manual: a.manual })
+      m.set(a.generic_resource_id, r)
+    }
+    return m
+  }, [cal.absences])
+  /** Total des absences d'une ressource dans la version, dont celles saisies à la main. */
+  const absenceTotal = (resId: string) => {
+    let all = 0
+    let manual = 0
+    for (const a of absences.get(resId)?.values() ?? []) {
+      all += a.days
+      if (a.manual) manual += a.days
+    }
+    return { all, manual }
+  }
+  /** Taux de congés d'un couple : celui de sa dernière répartition, sinon celui du projet. */
+  const pairRate = (phaseId: string, roleId: string) =>
+    cal.allocations.find((a) => a.phase_id === phaseId && a.role_id === roleId)?.leave_rate ?? project.leave_rate
+  /** Jours de congé saisis à la main par les ressources d'un rôle sur les dates d'une phase. */
+  const manualLeaveIn = (phaseId: string, roleId: string) => {
+    const ph = phases.find((p) => p.id === phaseId)
+    if (!ph) return 0
+    return cal.absences
+      .filter((a) => a.manual && a.date >= ph.start_date && a.date <= ph.end_date && resById.get(a.generic_resource_id)?.role_id === roleId)
+      .reduce((t, a) => t + a.days, 0)
+  }
+  // Couple phase × rôle dont la fenêtre « Répartir » est ouverte.
+  const [pairSpread, setPairSpread] = useState<{ phase: Phase; roleId: string; planned: number; status: SpreadState } | null>(null)
 
   // Ligne de rôle : charge par semaine (rôle|lundi), pour la version affichée et la version comparée.
   const weeks = useMemo(() => {
@@ -195,7 +221,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     if (!role) return undefined
     const max = cal.resources.filter((r) => r.role_id === roleId).reduce((m, r) => Math.max(m, r.rank), 0)
     const rank = max + pendingIds.filter((x) => x.split(':')[1] === roleId).indexOf(id) + 1
-    return { id, role_id: roleId, rank, label: `${role.label} ${rank}`, absence_days: 0 }
+    return { id, role_id: roleId, rank, label: `${role.label} ${rank}` }
   }
   /** Ajoute au groupe les ressources ajoutées à la main qui n'y figurent pas déjà. */
   const withExtra = (group: string, list: GenericResource[]) => [
@@ -242,6 +268,22 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     setEditing(null)
     setEditInit(undefined)
     setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
+    // « C » = 1 j de congé, « 0,5C » = 0,5 j (SPEC 1.5).
+    const leave = /^\s*(\d+(?:[.,]\d+)?)?\s*c\s*$/i.exec(raw)
+    if (leave) {
+      const d = leave[1] ? parseNum(leave[1]) : 1
+      if (!Number.isFinite(d) || d <= 0 || d > 1 || d * 4 !== Math.trunc(d * 4)) {
+        showToast('Congé au pas de 0,25 j, entre 0,25 et 1 (ex. « C » ou « 0,5C »).', 'error')
+        return
+      }
+      if (res.id.startsWith('new:')) {
+        showToast('Saisissez d’abord une charge pour créer la ressource.', 'error')
+        return
+      }
+      // Sur la sélection (qui contient la cellule saisie), annulable par Ctrl + Z.
+      await clip.markAbsence(d)
+      return
+    }
     const v = raw.trim() === '' ? 0 : parseNum(raw)
     if (!Number.isFinite(v) || v < 0 || v > 1 || v * 4 !== Math.trunc(v * 4)) {
       showToast('Charge au pas de 0,25 j, entre 0 et 1.', 'error')
@@ -286,8 +328,11 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
   }
 
-  const spreadAll = async (strategies: { prestationId: string; roleId: string; strategy: Strategy | null }[]) => {
-    const p = spreadPending(version.id, strategies)
+  const spreadAll = async (
+    strategies: { prestationId: string; roleId: string; strategy: Strategy | null }[],
+    rates: { roleId: string; rate: number }[],
+  ) => {
+    const p = spreadPending(version.id, strategies, rates)
     if (await act(p)) {
       setAutoOpen(false)
       const r = await p
@@ -339,7 +384,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       return r.kind === 'g' && editable && !r.id.startsWith('new:') ? (r.scope ? `${r.id}@${r.scope}` : r.id) : null
     },
     labelOf: resLabel,
-    paste: (list, dryRun) => {
+    paste: (list, dryRun, opts) => {
       // Par prestation, une ligne vaut pour sa prestation : on colle dans une seule à la fois.
       const scopes = new Set(list.map((c) => c.target.split('@')[1] ?? ''))
       if (scopes.size > 1) return Promise.reject(new Error('Collez dans une seule prestation à la fois.'))
@@ -349,8 +394,16 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         list.map((c) => ({ resourceId: c.target.split('@')[0], date: c.date, days: c.days })),
         scope ?? (filter || null),
         dryRun,
+        { clearAbsences: opts?.clear },
       )
     },
+    absence: (list, d) =>
+      setPlannedAbsences(
+        version.id,
+        // Une même ressource peut figurer dans plusieurs groupes (par prestation) : un congé par jour.
+        [...new Map(list.map((c) => [`${c.target.split('@')[0]}|${c.date}`, { resourceId: c.target.split('@')[0], date: c.date }])).values()],
+        d,
+      ),
     restore: (snap) => restorePlannedCells(version.id, snap),
     edit: (row, d, initial) => {
       if (parseRowKey(row).kind !== 'g' || !editable || holidays.has(d)) return
@@ -400,44 +453,30 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   /** Ligne d'une ressource générique ; `scope` : prestation du groupe (regroupement par prestation). */
   const renderResource = (res: GenericResource, scope: string | null) => {
     const rowKey = scope ? `g:${res.id}@${scope}` : `g:${res.id}`
+    const leave = absenceTotal(res.id)
     return (
       <tr key={rowKey} className="res-row">
         <th
           className="sticky selectable"
-          onClick={(e) => (e.target as HTMLElement).closest('input') === null && sel.selectRow(rowKey, e)}
+          onClick={(e) => (e.target as HTMLElement).closest('input, button') === null && sel.selectRow(rowKey, e)}
+          title={
+            res.id.startsWith('new:')
+              ? undefined
+              : `${res.label} · absences : ${fmtNum(leave.all)} j${leave.manual ? ` (dont ${fmtNum(leave.manual)} j saisis à la main)` : ''}`
+          }
         >
           <span className="res-label">
             {scope && <span className="role-tag">{roleById.get(res.role_id)?.code}</span>}
             {res.label}
             {res.id.startsWith('new:') && <span className="chip accent">nouvelle</span>}
           </span>
-          {res.id.startsWith('new:') ? (
+          {res.id.startsWith('new:') && (
             <span className="absence muted" title="Saisissez une charge pour la créer ; sans charge, elle disparaît">
               à charger
               <button type="button" className="btn ghost small" title="Retirer" onClick={() => dropExtra(res.id)}>
                 ✕
               </button>
             </span>
-          ) : editable ? (
-            <span className="absence" title="Jours d'absence de la ressource générique, répartis sur la période du projet">
-              abs.
-              <Field
-                value={res.absence_days ? fmtNum(res.absence_days) : ''}
-                placeholder="0"
-                width={42}
-                className="num"
-                ariaLabel={`Absences ${res.label}`}
-                validate={(v) =>
-                  v.trim() === '' || (parseNum(v) >= 0 && parseNum(v) * 4 === Math.trunc(parseNum(v) * 4))
-                    ? null
-                    : 'Jours au pas de 0,25 j.'
-                }
-                onCommit={(v) => act(setGenericAbsence(res.id, v.trim() ? parseNum(v) : 0))}
-              />
-              j
-            </span>
-          ) : (
-            res.absence_days > 0 && <span className="muted"> · abs. {fmtNum(res.absence_days)} j</span>
           )}
         </th>
         {days.map((d) => {
@@ -448,7 +487,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           const tip = [
             `${res.label} · ${fmtShort(d)}`,
             ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
-            absent ? `Absence : ${fmtNum(absent)} j` : '',
+            absent ? `Congé : ${fmtNum(absent.days)} j (${absent.manual ? 'saisi à la main' : 'calculé par la répartition'})` : '',
             lastImputation.get(k) ? `Dernière retouche : ${lastImputation.get(k)}` : '',
           ]
             .filter(Boolean)
@@ -458,7 +497,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
             'cell',
             dayClass(d),
             v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
-            absent ? 'absent' : '',
+            absent ? `absent${absent.manual ? ' manual' : ''}` : '',
             editable && !blocked ? 'editable' : '',
           ]
             .filter(Boolean)
@@ -503,7 +542,15 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               {...cellEvents(rowKey, d)}
               onDoubleClick={() => editable && !blocked && setEditing(`${rowKey}|${d}`)}
             >
-              {v > 0 ? fmtNum(v) : blocked ? '' : <span className="dot">·</span>}
+              {v > 0 ? (
+                fmtNum(v)
+              ) : absent ? (
+                <span className="leave">{absent.days >= 1 ? 'C' : `${fmtNum(absent.days)}C`}</span>
+              ) : blocked ? (
+                ''
+              ) : (
+                <span className="dot">·</span>
+              )}
             </td>
           )
         })}
@@ -513,8 +560,24 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
 
   const spreadPresta = spreading ? prestaById.get(spreading) : undefined
 
+  const pairRole = pairSpread ? roleById.get(pairSpread.roleId) : undefined
+
   return (
     <div className="stack">
+      {pairSpread && pairRole && (
+        <SpreadPairModal
+          title={`Répartir ${pairRole.code} sur ${pairSpread.phase.name}`}
+          rate={pairRate(pairSpread.phase.id, pairSpread.roleId)}
+          replaced={!!pairSpread.status && pairSpread.planned > 0}
+          manualLeave={manualLeaveIn(pairSpread.phase.id, pairSpread.roleId)}
+          onCancel={() => setPairSpread(null)}
+          onSubmit={async (rate) => {
+            const { phase, roleId } = pairSpread
+            if (await act(spreadPhaseRole(version.id, phase.id, roleId, rate).then(() => undefined), `${pairRole.code} · ${phase.name} réparti.`))
+              setPairSpread(null)
+          }}
+        />
+      )}
       {spreadPresta && (
         <SpreadPrestationModal
           label={spreadPresta.label}
@@ -527,6 +590,8 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               planned: plannedByLine.get(`${spreadPresta.id}|${role.id}`) ?? 0,
               chosen: content.strategies?.get(`${spreadPresta.id}|${role.id}`) ?? null,
               roleStrategy: strategy,
+              rate: pairRate(spreadPresta.phase_id, role.id),
+              manualLeave: manualLeaveIn(spreadPresta.phase_id, role.id),
             }))}
           onCancel={() => setSpreading(null)}
           onSubmit={async (roles) => {
@@ -560,6 +625,18 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               }))
               .filter((g) => g.lines.length > 0),
           )}
+          rates={settings.roles
+            .map(({ role }) => {
+              const pend = phases.filter((ph) => pendingPairs.has(`${ph.id}|${role.id}`))
+              return {
+                roleId: role.id,
+                code: role.code,
+                rate: pend.length ? pairRate(pend[0].id, role.id) : project.leave_rate,
+                manualLeave: pend.reduce((t, ph) => t + manualLeaveIn(ph.id, role.id), 0),
+                count: pend.length,
+              }
+            })
+            .filter((r) => r.count > 0)}
           onCancel={() => setAutoOpen(false)}
           onSubmit={spreadAll}
         />
@@ -656,18 +733,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                           editable={editable}
                           onStrategy={(prestationId, s) => act(setLoadLineStrategy(version.id, prestationId, role.id, s))}
                           onGo={(ph) => setStart(mondayOf(ph.start_date))}
-                          onSpread={async (ph, planned, st) => {
-                            if (
-                              st &&
-                              planned > 0 &&
-                              !(await confirmAction(
-                                `Répartir ${role.code} sur ${ph.name} ? Les charges planifiées de ce couple (retouches comprises) seront remplacées.`,
-                                { title: 'Répartir', confirmLabel: 'Répartir' },
-                              ))
-                            )
-                              return
-                            void act(spreadPhaseRole(version.id, ph.id, role.id).then(() => undefined), `${role.code} · ${ph.name} réparti.`)
-                          }}
+                          onSpread={(ph, planned, st) => setPairSpread({ phase: ph, roleId: role.id, planned, status: st })}
                           onReset={async (ph) => {
                             if (
                               await confirmAction(`Effacer la charge planifiée de ${role.code} sur ${ph.name} pour la saisir à la main ?`, {
@@ -845,7 +911,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           <i className="sw holiday" /> férié
         </span>
         <span>
-          <i className="sw absent" /> absence
+          <i className="sw absent" /> congé (C)
         </span>
         {editable ? (
           <span className="muted legend-help">
@@ -856,7 +922,8 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               rules={[
                 'Cliquer-glisser pour sélectionner.',
                 'Double-clic, Entrée ou un chiffre pour saisir (0,25 → 1) ; Entrée valide, Échap annule.',
-                'Retour arrière retire 0,25 j ; Suppr remet à 0.',
+                'Retour arrière retire 0,25 j ; Suppr remet à 0 et retire le congé.',
+                '« C » saisit 1 j de congé (« 0,5C » une demi-journée), aussi sur une sélection ; la charge du jour est retirée.',
                 'Par prestation, une retouche est imputée à la prestation du groupe ; par rôle sans filtre, à la prestation qui en manque le plus.',
               ]}
             />
@@ -1065,11 +1132,106 @@ type SpreadLine = {
   /** Mode choisi pour la ligne (null : celui du rôle). */
   chosen: Strategy | null
   roleStrategy: Strategy
+  /** Taux de congés en vigueur pour le couple phase × rôle. */
+  rate?: number
+  /** Jours de congé saisis à la main par les ressources du couple. */
+  manualLeave?: number
+}
+
+const pct = (rate: number) => fmtNum(Math.round(rate * 1000) / 10)
+
+/** Taux saisi en % (0 à 100, au dixième) → fraction ; null si invalide. */
+function parseRate(raw: string): number | null {
+  if (raw.trim() === '') return null
+  const v = parseNum(raw)
+  if (!Number.isFinite(v) || v < 0 || v > 100) return null
+  return Math.round(v * 10) / 1000
+}
+
+/** Champ « taux de congés » en %, pré-rempli avec le taux en vigueur. */
+function RateInput({ value, onChange, ariaLabel, disabled }: { value: string; onChange: (v: string) => void; ariaLabel: string; disabled?: boolean }) {
+  const invalid = parseRate(value) === null
+  return (
+    <span className="rate-input">
+      <input
+        className={`field boxed num${invalid ? ' invalid' : ''}`}
+        style={{ width: 56 }}
+        inputMode="decimal"
+        value={value}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        title={invalid ? 'Taux entre 0 et 100 %' : 'Part des jours ouvrés de la phase où chaque ressource est absente'}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      %
+    </span>
+  )
+}
+
+const leaveWarning = (days: number) =>
+  days > 0 ? `${fmtNum(days)} j de congé saisi${days > 1 ? 's' : ''} à la main ser${days > 1 ? 'ont' : 'a'} effacé${days > 1 ? 's' : ''}.` : ''
+
+/**
+ * Fenêtre « Répartir » d'un couple phase × rôle : taux de congés (pré-rempli avec le taux
+ * en vigueur), avertissements sur ce qui sera remplacé ou effacé.
+ */
+function SpreadPairModal({
+  title,
+  rate,
+  replaced,
+  manualLeave,
+  onCancel,
+  onSubmit,
+}: {
+  title: string
+  rate: number
+  replaced: boolean
+  manualLeave: number
+  onCancel: () => void
+  onSubmit: (rate: number) => void
+}) {
+  const [value, setValue] = useState(pct(rate))
+  const parsed = parseRate(value)
+  return (
+    <Modal
+      title={title}
+      onClose={onCancel}
+      width={460}
+      footer={
+        <>
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Annuler
+          </button>
+          <button type="submit" form="spread-pair-form" className="btn primary" disabled={parsed === null}>
+            Répartir
+          </button>
+        </>
+      }
+    >
+      <form
+        id="spread-pair-form"
+        className="modal-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (parsed !== null) onSubmit(parsed)
+        }}
+      >
+        <label className="inline">
+          Congés
+          <RateInput value={value} onChange={setValue} ariaLabel="Taux de congés" />
+          <span className="muted small">des jours ouvrés de la phase, par ressource</span>
+        </label>
+        {replaced && <p className="muted small">Les charges planifiées de ce couple (retouches comprises) seront remplacées.</p>}
+        {manualLeave > 0 && <p className="notice warn">{leaveWarning(manualLeave)}</p>}
+      </form>
+    </Modal>
+  )
 }
 
 /**
- * Fenêtre « Répartir » d'une prestation : rôles à répartir et mode de chacun.
- * Les autres prestations de la phase ne sont pas modifiées.
+ * Fenêtre « Répartir » d'une prestation : rôles à répartir, mode et taux de congés de
+ * chacun. Les autres prestations de la phase ne sont pas modifiées, sauf pour un rôle
+ * dont le taux change : tout son couple phase × rôle est alors réparti à nouveau.
  */
 function SpreadPrestationModal({
   label,
@@ -1080,10 +1242,11 @@ function SpreadPrestationModal({
   label: string
   lines: SpreadLine[]
   onCancel: () => void
-  onSubmit: (roles: { roleId: string; strategy: Strategy | null }[]) => void
+  onSubmit: (roles: { roleId: string; strategy: Strategy | null; leaveRate?: number }[]) => void
 }) {
   const [checked, setChecked] = useState<Set<string>>(() => new Set(lines.map((l) => l.roleId)))
   const [modes, setModes] = useState<Record<string, Strategy | null>>(() => Object.fromEntries(lines.map((l) => [l.roleId, l.chosen])))
+  const [rates, setRates] = useState<Record<string, string>>(() => Object.fromEntries(lines.map((l) => [l.roleId, pct(l.rate ?? 0)])))
   const toggle = (id: string) =>
     setChecked((c) => {
       const n = new Set(c)
@@ -1091,18 +1254,27 @@ function SpreadPrestationModal({
       else n.add(id)
       return n
     })
-  const replaced = lines.some((l) => checked.has(l.roleId) && l.planned > 0)
+  const rateOf = (l: SpreadLine) => parseRate(rates[l.roleId] ?? '')
+  const changed = (l: SpreadLine) => {
+    const r = rateOf(l)
+    return r !== null && Math.abs(r - (l.rate ?? 0)) > 1e-9
+  }
+  const active = lines.filter((l) => checked.has(l.roleId))
+  const invalid = active.some((l) => rateOf(l) === null)
+  const whole = active.filter(changed)
+  const erased = whole.reduce((t, l) => t + (l.manualLeave ?? 0), 0)
+  const replaced = active.some((l) => l.planned > 0 && !changed(l))
   return (
     <Modal
       title={`Répartir « ${label} »`}
       onClose={onCancel}
-      width={560}
+      width={640}
       footer={
         <>
           <button type="button" className="btn ghost" onClick={onCancel}>
             Annuler
           </button>
-          <button type="submit" form="spread-presta-form" className="btn primary" disabled={checked.size === 0}>
+          <button type="submit" form="spread-presta-form" className="btn primary" disabled={checked.size === 0 || invalid}>
             Répartir
           </button>
         </>
@@ -1113,7 +1285,14 @@ function SpreadPrestationModal({
         className="modal-form"
         onSubmit={(e) => {
           e.preventDefault()
-          if (checked.size) onSubmit(lines.filter((l) => checked.has(l.roleId)).map((l) => ({ roleId: l.roleId, strategy: modes[l.roleId] ?? null })))
+          if (checked.size && !invalid)
+            onSubmit(
+              active.map((l) => ({
+                roleId: l.roleId,
+                strategy: modes[l.roleId] ?? null,
+                ...(changed(l) ? { leaveRate: rateOf(l)! } : {}),
+              })),
+            )
         }}
       >
         <table className="t spread-lines">
@@ -1123,6 +1302,7 @@ function SpreadPrestationModal({
               <th>Rôle</th>
               <th className="num">Charge</th>
               <th>Mode de répartition</th>
+              <th>Congés</th>
               <th className="num">Planifié</th>
             </tr>
           </thead>
@@ -1152,6 +1332,14 @@ function SpreadPrestationModal({
                       onChange={(s) => setModes({ ...modes, [l.roleId]: s })}
                     />
                   </td>
+                  <td>
+                    <RateInput
+                      value={rates[l.roleId] ?? ''}
+                      disabled={!checked.has(l.roleId)}
+                      ariaLabel={`Taux de congés ${l.code}`}
+                      onChange={(v) => setRates({ ...rates, [l.roleId]: v })}
+                    />
+                  </td>
                   <td className={`num${gap ? ' warn-ink' : ''}`} title={gap ? 'Différent de la ligne de charge' : undefined}>
                     {fmtNum(l.planned)} j
                   </td>
@@ -1164,32 +1352,48 @@ function SpreadPrestationModal({
           Les autres prestations de la phase ne sont pas modifiées : leur charge planifiée reste en place et occupe les ressources.
           {replaced && ' La charge planifiée de cette prestation pour les rôles cochés (retouches comprises) sera remplacée.'}
         </p>
+        {whole.length > 0 && (
+          <p className="notice warn">
+            Taux de congés modifié pour {whole.map((l) => l.code).join(', ')} : les absences concernent la ressource toutes prestations
+            confondues, tout le couple phase × rôle sera réparti à nouveau (les autres prestations aussi, retouches comprises).{' '}
+            {leaveWarning(erased)}
+          </p>
+        )}
       </form>
     </Modal>
   )
 }
 type AutoGroup = { prestationId: string; label: string; phase: string; lines: SpreadLine[] }
+type AutoRate = { roleId: string; code: string; rate: number; manualLeave: number; count: number }
 
 /**
  * Fenêtre « Répartition auto » : couples phase × rôle jamais répartis ou à refaire,
- * présentés par prestation, avec le mode de répartition de chaque rôle.
- * Les couples retouchés à la main ne sont pas concernés.
+ * présentés par prestation, avec le mode de répartition de chaque rôle et le taux de
+ * congés de chaque rôle. Les couples retouchés à la main ne sont pas concernés.
  */
 function AutoSpreadModal({
   count,
   groups,
+  rates: initialRates,
   onCancel,
   onSubmit,
 }: {
   count: number
   groups: AutoGroup[]
+  rates: AutoRate[]
   onCancel: () => void
-  onSubmit: (strategies: { prestationId: string; roleId: string; strategy: Strategy | null }[]) => void
+  onSubmit: (
+    strategies: { prestationId: string; roleId: string; strategy: Strategy | null }[],
+    rates: { roleId: string; rate: number }[],
+  ) => void
 }) {
   const key = (g: AutoGroup, l: SpreadLine) => `${g.prestationId}|${l.roleId}`
   const [modes, setModes] = useState<Record<string, Strategy | null>>(() =>
     Object.fromEntries(groups.flatMap((g) => g.lines.map((l) => [key(g, l), l.chosen]))),
   )
+  const [rates, setRates] = useState<Record<string, string>>(() => Object.fromEntries(initialRates.map((r) => [r.roleId, pct(r.rate)])))
+  const invalid = initialRates.some((r) => parseRate(rates[r.roleId] ?? '') === null)
+  const erased = initialRates.reduce((t, r) => t + r.manualLeave, 0)
   const replaced = groups.some((g) => g.lines.some((l) => l.planned > 0))
   return (
     <Modal
@@ -1201,7 +1405,7 @@ function AutoSpreadModal({
           <button type="button" className="btn ghost" onClick={onCancel}>
             Annuler
           </button>
-          <button type="submit" form="auto-spread-form" className="btn primary" disabled={count === 0}>
+          <button type="submit" form="auto-spread-form" className="btn primary" disabled={count === 0 || invalid}>
             Répartir
           </button>
         </>
@@ -1212,15 +1416,28 @@ function AutoSpreadModal({
         className="modal-form"
         onSubmit={(e) => {
           e.preventDefault()
+          if (invalid) return
           onSubmit(
             groups.flatMap((g) =>
               g.lines
                 .filter((l) => (modes[key(g, l)] ?? null) !== l.chosen)
                 .map((l) => ({ prestationId: g.prestationId, roleId: l.roleId, strategy: modes[key(g, l)] ?? null })),
             ),
+            initialRates.map((r) => ({ roleId: r.roleId, rate: parseRate(rates[r.roleId] ?? '')! })),
           )
         }}
       >
+        {initialRates.length > 0 && (
+          <div className="rate-row">
+            <span className="muted">Congés par ressource :</span>
+            {initialRates.map((r) => (
+              <label key={r.roleId} className="inline" title={`${r.count} phase${r.count > 1 ? 's' : ''} à répartir`}>
+                <strong>{r.code}</strong>
+                <RateInput value={rates[r.roleId] ?? ''} ariaLabel={`Taux de congés ${r.code}`} onChange={(v) => setRates({ ...rates, [r.roleId]: v })} />
+              </label>
+            ))}
+          </div>
+        )}
         <table className="t spread-lines">
           <thead>
             <tr>
@@ -1266,6 +1483,7 @@ function AutoSpreadModal({
           Les couples phase × rôle retouchés à la main ne sont pas concernés.
           {replaced && ' La charge déjà planifiée des couples à refaire sera remplacée.'}
         </p>
+        {erased > 0 && <p className="notice warn">{leaveWarning(erased)}</p>}
       </form>
     </Modal>
   )

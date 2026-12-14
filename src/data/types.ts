@@ -16,6 +16,8 @@ export type Project = {
   start_date: IsoDate
   end_date: IsoDate
   margin_threshold: number
+  /** Taux de congés des ressources génériques (SPEC 1.5), proposé à chaque répartition. */
+  leave_rate: number
 }
 
 export type Phase = {

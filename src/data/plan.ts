@@ -120,10 +120,12 @@ export function createDraftVersion(projectId: string): Promise<string> {
          select $2, prestation_id, role_id, days, strategy from load_line where version_id = $1`,
         `insert into extra_cost_budget (version_id, extra_cost_id, amount)
          select $2, extra_cost_id, amount from extra_cost_budget where version_id = $1`,
-        `insert into plan_allocation (version_id, phase_id, role_id, status, strategy)
-         select $2, phase_id, role_id, status, strategy from plan_allocation where version_id = $1`,
+        `insert into plan_allocation (version_id, phase_id, role_id, status, strategy, leave_rate)
+         select $2, phase_id, role_id, status, strategy, leave_rate from plan_allocation where version_id = $1`,
         `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
          select $2, prestation_id, generic_resource_id, date, days from planned_load where version_id = $1`,
+        `insert into planned_absence (version_id, generic_resource_id, date, days, manual)
+         select $2, generic_resource_id, date, days, manual from planned_absence where version_id = $1`,
       ]
       for (const sql of copies) await tx.query(sql, [ref.id, id])
     }

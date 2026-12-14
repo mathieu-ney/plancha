@@ -45,10 +45,16 @@ export function allocate(input: AllocInput): AllocResult {
   if (input.strategy === 'asap') {
     plan = placeAsap(total, input.workingDays, capOf, max)
   } else {
+    // Capacité de chaque ressource sur la phase (absences et charge déjà placée déduites).
+    const room = (r: number) => input.workingDays.reduce((s, d) => s + Math.max(0, capOf(r, d)), 0)
+    const rooms: number[] = []
     for (let k = 1; k <= max && !plan; k++) {
-      const shares = splitShares(total, k)
+      rooms.push(room(k))
+      const shares = splitShares(total, rooms)
+      if (!shares) continue
       plan = new Map()
       for (let r = 1; r <= k && plan; r++) {
+        if (shares[r - 1] === 0) continue
         const days =
           input.strategy === 'uniform'
             ? placeUniform(shares[r - 1], input.workingDays, (d) => capOf(r, d))
@@ -63,15 +69,33 @@ export function allocate(input: AllocInput): AllocResult {
   if (!plan) {
     return { ok: false, error: `Impossible de placer ${total / 4} j avec ${max} ressources au plus.` }
   }
-  return { ok: true, resourceCount: plan.size, cells: ventilate(plan, input.lines, total) }
+  return { ok: true, resourceCount: Math.max(0, ...plan.keys()), cells: ventilate(plan, input.lines, total) }
 }
 
-/** Parts égales au quart de jour inférieur ; le reliquat va à la ressource de rang 1. */
-function splitShares(total: number, k: number): number[] {
+/**
+ * Parts égales au quart de jour inférieur ; le reliquat va à la ressource de rang 1.
+ * Une part ne dépasse pas la capacité de sa ressource (`rooms`, en quarts) : le
+ * surplus est rendu aux autres, à parts égales. Null si la capacité totale ne suffit pas.
+ */
+function splitShares(total: number, rooms: number[]): number[] | null {
+  const k = rooms.length
+  if (rooms.reduce((s, x) => s + x, 0) < total) return null
   const base = Math.floor(total / k)
   const shares = Array.from({ length: k }, () => base)
   shares[0] += total - base * k
-  return shares
+  for (;;) {
+    let excess = 0
+    for (let r = 0; r < k; r++) {
+      if (shares[r] > rooms[r]) {
+        excess += shares[r] - rooms[r]
+        shares[r] = rooms[r]
+      }
+    }
+    if (excess === 0) return shares
+    const open = shares.map((_, r) => r).filter((r) => shares[r] < rooms[r])
+    const each = Math.floor(excess / open.length)
+    open.forEach((r, i) => (shares[r] += each + (i === 0 ? excess - each * open.length : 0)))
+  }
 }
 
 /** Uniforme : part / jours disponibles, arrondi inférieur ; reliquat par quart sur les premiers jours. */
@@ -235,12 +259,41 @@ function ventilate(plan: Plan, lines: AllocInput['lines'], total: number): Alloc
   return cells
 }
 
+// ───────────── Absences des ressources génériques (SPEC 1.5, §4.2) ─────────────
+
+export type AbsenceCell = { rank: number; date: IsoDate; days: number }
+
+/** Jours d'absence d'une ressource sur la phase : taux × jours ouvrés, arrondi au jour le plus proche. */
+export function leaveDays(rate: number, workingDayCount: number): number {
+  if (rate <= 0 || workingDayCount === 0) return 0
+  return Math.min(workingDayCount, Math.round(Math.round(rate * workingDayCount * 1000) / 1000))
+}
+
+/**
+ * Absences d'une ressource générique : `count` jours entiers régulièrement espacés sur
+ * les jours ouvrés de la phase (au milieu de chaque intervalle). Chaque ressource est
+ * traitée seule : aucun décalage entre ressources, leurs absences peuvent tomber les mêmes
+ * jours ; le plan se réajuste à la main (SPEC 1.5).
+ */
+export function placeLeave(count: number, wd: IsoDate[]): Map<IsoDate, number> {
+  const out = new Map<IsoDate, number>()
+  const n = wd.length
+  if (count <= 0 || n === 0) return out
+  const k = Math.min(count, n)
+  for (let i = 0; i < k; i++) out.set(wd[Math.floor(((i + 0.5) * n) / k)], 1)
+  return out
+}
+
 export type LinesAllocInput = Omit<AllocInput, 'strategy' | 'lines'> & {
   /** Lignes de charge du rôle dans la phase, dans l'ordre des prestations, chacune avec son mode. */
   lines: { prestationId: string; days: number; strategy: Strategy }[]
+  /** Taux de congés : chaque ressource chargée dans la phase y reçoit ses absences (posées avant la charge). */
+  leaveRate?: number
 }
 
-export type LinesAllocResult = AllocResult | { ok: false; error: string; prestationId: string }
+export type LinesAllocResult =
+  | { ok: true; resourceCount: number; cells: AllocCell[]; absences: AbsenceCell[] }
+  | { ok: false; error: string; prestationId?: string }
 
 /**
  * Répartition d'un couple phase × rôle prestation par prestation (SPEC §4.2) :
@@ -254,6 +307,18 @@ export function allocateLines(input: LinesAllocInput): LinesAllocResult {
   // Rang → date → jours occupés (absences, puis charge déjà placée dans la phase).
   const busy = new Map<number, Map<IsoDate, number>>()
   for (const [rank, days] of input.absences ?? []) busy.set(rank, new Map(days))
+  // Absences calculées d'après le taux, pour chaque rang possible (seuls les rangs chargés les gardent).
+  const count = leaveDays(input.leaveRate ?? 0, input.workingDays.length)
+  const leave = new Map<number, Map<IsoDate, number>>()
+  if (count > 0) {
+    for (let r = 1; r <= max; r++) {
+      const l = placeLeave(count, input.workingDays)
+      leave.set(r, l)
+      const m = busy.get(r) ?? new Map<IsoDate, number>()
+      for (const [d, v] of l) m.set(d, Math.min(1, (m.get(d) ?? 0) + v))
+      busy.set(r, m)
+    }
+  }
   const busyOn = (rank: number, d: IsoDate) => Q(busy.get(rank)?.get(d) ?? 0)
   const cells: AllocCell[] = []
   let top = 0 // plus haut rang utilisé dans la phase
@@ -286,7 +351,10 @@ export function allocateLines(input: LinesAllocInput): LinesAllocResult {
       top = Math.max(top, rank)
     }
   }
-  return { ok: true, resourceCount: top, cells }
+  const used = new Set(cells.map((c) => c.rank))
+  const absences: AbsenceCell[] = []
+  for (const [rank, l] of leave) if (used.has(rank)) for (const [date, days] of l) absences.push({ rank, date, days })
+  return { ok: true, resourceCount: top, cells, absences }
 }
 
 export type LocalAllocInput = {
@@ -301,7 +369,16 @@ export type LocalAllocInput = {
   /** Plus haut rang de ressource générique existant pour le rôle. */
   existingTop: number
   maxResources?: number
+  /**
+   * Taux de congés : un rang qui n'a encore ni charge ni absence dans la phase (hors `settled`)
+   * reçoit ses absences calculées avant la charge.
+   */
+  leaveRate?: number
+  /** Rangs déjà présents dans la phase (charge ou absences) : leurs absences sont dans `busy`. */
+  settled?: Set<number>
 }
+
+export type LocalAllocResult = (AllocResult & { ok: true; absences: AbsenceCell[] }) | { ok: false; error: string }
 
 /**
  * Répartition locale d'une ligne de charge (une prestation × un rôle), les
@@ -309,10 +386,13 @@ export type LocalAllocInput = {
  * Ressources candidates : celles de la prestation, puis les autres ressources
  * existantes qui ont encore de la place, puis de nouvelles de rang supérieur.
  */
-export function allocateLocal(input: LocalAllocInput): AllocResult {
-  if (Q(input.days) === 0) return { ok: true, resourceCount: 0, cells: [] }
+export function allocateLocal(input: LocalAllocInput): LocalAllocResult {
+  if (Q(input.days) === 0) return { ok: true, resourceCount: 0, cells: [], absences: [] }
   const max = input.maxResources ?? 30
-  const busyOn = (r: number, d: IsoDate) => Math.min(4, Q(input.busy.get(r)?.get(d) ?? 0))
+  const count = leaveDays(input.leaveRate ?? 0, input.workingDays.length)
+  const leave = new Map<number, Map<IsoDate, number>>()
+  if (count > 0) for (let r = 1; r <= max; r++) if (!input.settled?.has(r)) leave.set(r, placeLeave(count, input.workingDays))
+  const busyOn = (r: number, d: IsoDate) => Math.min(4, Q((input.busy.get(r)?.get(d) ?? 0) + (leave.get(r)?.get(d) ?? 0)))
   const hasRoom = (r: number) => input.workingDays.some((d) => busyOn(r, d) < 4)
   const candidates: number[] = []
   for (const r of input.preferred) if (!candidates.includes(r) && hasRoom(r)) candidates.push(r)
@@ -331,7 +411,10 @@ export function allocateLocal(input: LocalAllocInput): AllocResult {
   })
   if (!res.ok) return res
   const cells = res.cells.map((c) => ({ ...c, rank: candidates[c.rank - 1] }))
-  return { ok: true, resourceCount: cells.reduce((m, c) => Math.max(m, c.rank), 0), cells }
+  const used = new Set(cells.map((c) => c.rank))
+  const absences: AbsenceCell[] = []
+  for (const [rank, l] of leave) if (used.has(rank)) for (const [date, days] of l) absences.push({ rank, date, days })
+  return { ok: true, resourceCount: cells.reduce((m, c) => Math.max(m, c.rank), 0), cells, absences }
 }
 
 /**

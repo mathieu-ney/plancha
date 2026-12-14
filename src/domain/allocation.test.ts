@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocate, allocateLines, allocateLocal, spreadAbsence, type AllocCell, type AllocInput } from './allocation'
+import { allocate, allocateLines, allocateLocal, leaveDays, placeLeave, spreadAbsence, type AllocCell, type AllocInput } from './allocation'
 import { addDays, isoDow, mondayOf, type IsoDate } from './dates'
 import { imputeEdit } from './imputation'
 
@@ -308,5 +308,99 @@ describe('répartition locale d’une prestation (les autres restent en place)',
   it('zéro jour : rien à placer', () => {
     const r = ok(allocateLocal({ workingDays: wd, prestationId: 'P', days: 0, strategy: 'uniform', busy: new Map(), preferred: [], existingTop: 0 }))
     expect(r.cells).toEqual([])
+  })
+})
+
+describe('allocateLines : ressources déjà presque pleines', () => {
+  it('une ressource avec peu de place restante prend moins, les autres le reste (démo Portail Horizon, Dev en Réalisation)', () => {
+    const wd = weekdays(120, '2026-08-31')
+    const r = allocateLines({
+      workingDays: wd,
+      lines: [
+        { prestationId: 'L1', days: 140, strategy: 'uniform' },
+        { prestationId: 'L2', days: 230, strategy: 'uniform' },
+        { prestationId: 'L3', days: 110, strategy: 'uniform' },
+        { prestationId: 'L4', days: 35, strategy: 'uniform' },
+      ],
+    })
+    if (!r.ok) throw new Error(r.error)
+    expect(total(r.cells)).toBe(515)
+    for (const days of byRank(r.cells).values()) for (const v of days.values()) expect(v).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('absences calculées (SPEC 1.5)', () => {
+  const wd = weekdays(20)
+
+  it('nombre de jours : taux × jours ouvrés de la phase, arrondi au jour le plus proche', () => {
+    expect(leaveDays(0.15, 23)).toBe(3) // 3,45
+    expect(leaveDays(0.15, 5)).toBe(1) // 0,75
+    expect(leaveDays(0.15, 20)).toBe(3)
+    expect(leaveDays(0.1, 25)).toBe(3) // 2,5 → 3
+    expect(leaveDays(0, 20)).toBe(0)
+  })
+
+  it('placement : jours entiers régulièrement espacés, au milieu de chaque intervalle', () => {
+    const d1 = [...placeLeave(3, wd).keys()]
+    expect(d1).toEqual([wd[3], wd[10], wd[16]])
+    expect([...placeLeave(3, wd).values()]).toEqual([1, 1, 1])
+  })
+
+  it('T13 : 15 % sur 20 jours → 3 j par ressource chargée, posés avant la charge', () => {
+    const r = allocateLines({ workingDays: wd, leaveRate: 0.15, lines: [{ prestationId: 'P', days: 25, strategy: 'uniform' }] })
+    if (!r.ok) throw new Error(r.error)
+    const ranks = new Set(r.cells.map((c) => c.rank))
+    expect(ranks.size).toBe(2)
+    for (const rank of ranks) {
+      const off = r.absences.filter((a) => a.rank === rank)
+      expect(off.reduce((t, a) => t + a.days, 0)).toBe(3)
+      // Aucune charge un jour d'absence.
+      for (const a of off) expect(r.cells.some((c) => c.rank === rank && c.date === a.date)).toBe(false)
+    }
+    // Pas de décalage entre ressources : Dev 1 et Dev 2 sont absents les mêmes jours.
+    const days1 = new Set(r.absences.filter((a) => a.rank === 1).map((a) => a.date))
+    expect(r.absences.filter((a) => a.rank === 2).every((a) => days1.has(a.date))).toBe(true)
+    expect(total(r.cells)).toBe(25)
+  })
+
+  it('un rang sans charge dans la phase n’a pas d’absence', () => {
+    const r = allocateLines({ workingDays: wd, leaveRate: 0.15, lines: [{ prestationId: 'P', days: 5, strategy: 'uniform' }] })
+    if (!r.ok) throw new Error(r.error)
+    expect(new Set(r.absences.map((a) => a.rank))).toEqual(new Set([1]))
+  })
+
+  it('1 ETP avec 15 % de congés : une seconde ressource prend le reliquat', () => {
+    const r = allocateLines({ workingDays: wd, leaveRate: 0.15, lines: [{ prestationId: 'P', days: 20, strategy: 'asap' }] })
+    if (!r.ok) throw new Error(r.error)
+    expect(r.resourceCount).toBe(2)
+    expect(total(r.cells)).toBe(20)
+  })
+
+  it('T15 : taux 0 % → aucune absence, répartition inchangée', () => {
+    const lines = [{ prestationId: 'P', days: 25, strategy: 'uniform' as const }]
+    const a = allocateLines({ workingDays: wd, leaveRate: 0, lines })
+    const b = allocateLines({ workingDays: wd, lines })
+    if (!a.ok || !b.ok) throw new Error('échec')
+    expect(a.absences).toEqual([])
+    expect(a.cells).toEqual(b.cells)
+  })
+
+  it('répartition d’une prestation : une ressource déjà présente garde ses absences, une nouvelle reçoit les siennes', () => {
+    const busy = new Map([[1, new Map<IsoDate, number>([...wd.map((d) => [d, 1] as [IsoDate, number])])]])
+    const r = allocateLocal({
+      workingDays: wd,
+      prestationId: 'P',
+      days: 5,
+      strategy: 'uniform',
+      busy,
+      preferred: [],
+      existingTop: 1,
+      leaveRate: 0.15,
+      settled: new Set([1]),
+    })
+    if (!r.ok) throw new Error(r.error)
+    expect(new Set(r.cells.map((c) => c.rank))).toEqual(new Set([2]))
+    expect(r.absences.filter((a) => a.rank === 2)).toHaveLength(3)
+    expect(r.absences.some((a) => a.rank === 1)).toBe(false)
   })
 })

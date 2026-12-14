@@ -137,6 +137,25 @@ function ProjectCard({ s }: { s: ProjectSettings }) {
               </div>
             </td>
           </tr>
+          <tr>
+            <td>Taux de congés</td>
+            <td>
+              <div className="form-row">
+                <Field
+                  type="number"
+                  width={70}
+                  value={Math.round(p.leave_rate * 1000) / 10}
+                  onCommit={(v) => act(updateProject(p.id, { leave_rate: Math.round(parseNum(v) * 10) / 1000 }))}
+                  validate={(v) => (parseNum(v) >= 0 && parseNum(v) <= 100 ? null : 'Entre 0 et 100 %.')}
+                  ariaLabel="Taux de congés"
+                />
+                <span className="muted">
+                  % des jours ouvrés de chaque phase où une ressource générique est absente. Proposé par défaut à chaque répartition, rôle
+                  par rôle ; les répartitions déjà faites gardent leur taux.
+                </span>
+              </div>
+            </td>
+          </tr>
         </tbody>
       </table>
     </Card>
