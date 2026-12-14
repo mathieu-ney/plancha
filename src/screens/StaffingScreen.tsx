@@ -12,14 +12,17 @@ import {
   resetWeekToStaffing,
   restoreActualCells,
   restoreStaffedCells,
+  restoreStaffedLeave,
   setActualDay,
   setStaffedCell,
+  setStaffedLeave,
   staffPeriod,
   validateWeek,
   type ActualSnapshot,
   type Member,
   type PrestationInfo,
   type ProjectSettings,
+  type LeaveSnapshot,
   type StaffedSnapshot,
   type StaffingData,
 } from '../data'
@@ -93,7 +96,7 @@ type AskPresta = { member: Member; date: IsoDate; days: number; prestationId: st
 type MenuItem = { label: string; onClick: () => void; hint?: string }
 type MenuState = { x: number; y: number; title: string; items: MenuItem[] }
 /** Instantané pour Ctrl + Z : staffing ou réalisé, selon le côté de la frontière. */
-type Snap = { staffed: StaffedSnapshot } | { actual: ActualSnapshot }
+type Snap = { staffed: StaffedSnapshot } | { actual: ActualSnapshot } | { leave: LeaveSnapshot }
 
 const CROSSING = 'La sélection chevauche le réalisé et le staffing : agissez sur l’un ou l’autre.'
 const STATE_LABEL: Record<WeekState, string> = {
@@ -352,6 +355,17 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     setEditing(null)
     setEditInit(undefined)
     setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
+    // « C » = 1 j de congé, « 0,5C » = 0,5 j, « 0C » retire le congé : sur la sélection, annulable par Ctrl + Z.
+    const leave = /^\s*(\d+(?:[.,]\d+)?)?\s*c\s*$/i.exec(raw)
+    if (leave) {
+      const off = leave[1] ? parseNum(leave[1]) : 1
+      if (!Number.isFinite(off) || off < 0 || off > 1 || off * 4 !== Math.trunc(off * 4)) {
+        showToast('Congé au pas de 0,25 j, entre 0 et 1 (ex. « C », « 0,5C » ; « 0C » le retire).', 'error')
+        return
+      }
+      void clip.markAbsence(off)
+      return
+    }
     const v = raw.trim() === '' ? 0 : parseNum(raw)
     if (!Number.isFinite(v) || v < 0 || v > 1 || v * 4 !== Math.trunc(v * 4)) {
       showToast('Charge au pas de 0,25 j, entre 0 et 1.', 'error')
@@ -507,7 +521,18 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       const r = await pasteStaffedCells(projectId, target, scope ?? (filter || null), dryRun)
       return { ...r, snapshot: { staffed: r.snapshot } }
     },
-    restore: (snap) => ('actual' in snap ? restoreActualCells(projectId, snap.actual) : restoreStaffedCells(projectId, snap.staffed)),
+    // Congé de la personne (référentiel, tous projets) ; Suppr n'y touche pas, « 0C » le retire.
+    absence: async (cells, off) => {
+      const byDay = new Map(cells.map((c) => [`${c.target.split('@')[0]}|${c.date}`, { personId: c.target.split('@')[0], date: c.date }]))
+      const r = await setStaffedLeave(projectId, [...byDay.values()], off)
+      return { ...r, snapshot: { leave: r.snapshot } }
+    },
+    restore: (snap) =>
+      'leave' in snap
+        ? restoreStaffedLeave(projectId, snap.leave)
+        : 'actual' in snap
+          ? restoreActualCells(projectId, snap.actual)
+          : restoreStaffedCells(projectId, snap.staffed),
     edit: (row, col, initial) => {
       const { kind, id } = parseRowKey(row)
       if (kind !== 'p' || scale !== 'day' || holidays.has(col)) return
@@ -1231,7 +1256,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               rules={[
                 'Cliquer-glisser pour sélectionner.',
                 'Double-clic, Entrée ou un chiffre pour saisir (0,25 → 1).',
-                'Retour arrière retire 0,25 j ; Suppr remet à 0.',
+                'Retour arrière retire 0,25 j ; Suppr remet à 0 (le congé reste).',
+                '« C » pose 1 j de congé, « 0,5C » une demi-journée, « 0C » retire le congé ; il vaut pour tous les projets de la personne. La charge du projet en trop ce jour-là redevient à pourvoir.',
                 'Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.',
                 'Semaines terminées : on saisit le réalisé, pré-rempli par le staffing ; clic droit pour valider la semaine, la rouvrir ou revenir au staffing.',
                 'Un collage ou un effacement ne peut pas chevaucher le réalisé et le staffing.',

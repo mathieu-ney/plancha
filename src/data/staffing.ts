@@ -227,6 +227,12 @@ class StaffingModel {
     return 4 - (this.timeOff.get(`${personId}|${date}`) ?? 0)
   }
 
+  /** Congé d'une personne un jour donné, en quarts (0 : aucun). */
+  setTimeOff(personId: string, date: IsoDate, q: number) {
+    if (q > 0) this.timeOff.set(`${personId}|${date}`, q)
+    else this.timeOff.delete(`${personId}|${date}`)
+  }
+
   partsOf(personId: string, date: IsoDate): Map<string, number> {
     const m = new Map<string, number>()
     for (const r of this.rows.get(`${personId}|${date}`) ?? []) m.set(r.prestationId, (m.get(r.prestationId) ?? 0) + r.q)
@@ -770,9 +776,120 @@ export async function pasteStaffedCells(
   return db.transaction(run)
 }
 
+// ───────────── Congés saisis dans le staffing (« C ») ─────────────
+
+export type LeaveSnapshot = StaffedSnapshot & { timeOff: { person_id: string; date: IsoDate; days: number }[] }
+
+export type StaffedLeaveResult = Omit<StaffedPasteResult, 'snapshot'> & { snapshot: LeaveSnapshot }
+
+/**
+ * Saisie « C » (1 j) ou « 0,5C » dans le staffing : pose le congé de la personne
+ * dans le référentiel (il vaut donc pour tous ses projets) ; 0 le retire. La
+ * charge staffée du projet qui dépasse 1 − congé est retirée et redevient à
+ * pourvoir ; celle des autres projets n'est pas touchée (alerte « Charge sur un
+ * congé » de ces projets). Fériés, week-ends et semaines terminées sont refusés.
+ */
+export function setStaffedLeave(
+  projectId: string,
+  cells: { personId: string; date: IsoDate }[],
+  days: number,
+): Promise<StaffedLeaveResult> {
+  if (days < 0 || days > 1 || days * 4 !== Math.trunc(days * 4)) throw new Error('Congé au pas de 0,25 j, 1 j au plus.')
+  return writeTx(async (tx) => {
+    const m = await StaffingModel.load(tx, projectId)
+    const keys = cells.map((c) => ({ personId: c.personId, date: c.date }))
+    const args = [keys.map((k) => k.personId), keys.map((k) => k.date)]
+    const { rows } = await tx.query<StaffedLoad>(
+      `select s.prestation_id, s.person_id, s.generic_resource_id, s.date::text as date, s.days::float8 as days
+       from staffed_load s join (select unnest($2::uuid[]) as p, unnest($3::date[]) as d) t on s.person_id = t.p and s.date = t.d
+       where s.project_id = $1`,
+      [projectId, ...args],
+    )
+    const { rows: timeOff } = await tx.query<{ person_id: string; date: IsoDate; days: number }>(
+      `select t.person_id, t.date::text as date, t.days::float8 as days
+       from time_off t join (select unnest($1::uuid[]) as p, unnest($2::date[]) as d) k on t.person_id = k.p and t.date = k.d`,
+      args,
+    )
+    const before = new Map(timeOff.map((t) => [`${t.person_id}|${t.date}`, t.days]))
+    const { rows: people } = await tx.query<{ id: string; first_name: string }>(`select id, first_name from person where id = any($1::uuid[])`, [
+      [...new Set(keys.map((k) => k.personId))],
+    ])
+    const who = new Map(people.map((p) => [p.id, p.first_name]))
+    let changed = 0
+    const missing: StaffedPasteResult['missing'] = []
+    const gaps = new Map<string, number>()
+    const removed = new Map<string, number>() // prestation → quarts retirés
+    for (const c of cells) {
+      const name = who.get(c.personId) ?? ''
+      if (c.date < staffingFrontier()) {
+        if (days > 0) missing.push({ date: c.date, q: days, why: 'semaine terminée', who: name })
+        continue
+      }
+      if (isWeekend(c.date) || m.holidays.has(c.date)) {
+        if (days > 0) missing.push({ date: c.date, q: days, why: 'férié', who: name })
+        continue
+      }
+      if (Math.abs((before.get(`${c.personId}|${c.date}`) ?? 0) - days) < 0.001) continue
+      if (days > 0) {
+        await tx.query(
+          `insert into time_off (person_id, date, days) values ($1, $2, $3)
+           on conflict (person_id, date) do update set days = excluded.days`,
+          [c.personId, c.date, days],
+        )
+      } else {
+        await tx.query(`delete from time_off where person_id = $1 and date = $2`, [c.personId, c.date])
+      }
+      m.setTimeOff(c.personId, c.date, Q(days))
+      changed++
+      const { kept, removed: out } = trimToCapacity(m.partsOf(c.personId, c.date), m.capacity(c.personId, c.date))
+      if (out.size === 0) continue
+      m.applyParts(c.personId, c.date, kept)
+      for (const [p, q] of out) {
+        removed.set(p, (removed.get(p) ?? 0) + q)
+        gaps.set(c.personId, (gaps.get(c.personId) ?? 0) - q / 4)
+      }
+    }
+    await m.flush(tx)
+    let message =
+      days >= 1
+        ? `${changed} jour${changed > 1 ? 's' : ''} de congé saisi${changed > 1 ? 's' : ''}.`
+        : days > 0
+          ? `Congé de ${fmtQ(days * 4)} j saisi sur ${changed} jour${changed > 1 ? 's' : ''}.`
+          : `${changed} congé${changed > 1 ? 's' : ''} retiré${changed > 1 ? 's' : ''}.`
+    if (removed.size) {
+      const plural = removed.size > 1 || [...removed.values()][0] > 4
+      message += ` ${[...removed].map(([id, q]) => `${fmtQ(q)} j de ${m.labels.get(id) ?? '?'}`).join(', ')} retiré${plural ? 's' : ''} : ${plural ? 'ils restent' : 'il reste'} à pourvoir.`
+    }
+    return { message, changed, missing, gaps, snapshot: { keys, rows, timeOff } }
+  })
+}
+
+/** Annule une saisie de congés : congés et charge staffée remis tels qu'ils étaient. */
+export function restoreStaffedLeave(projectId: string, snap: LeaveSnapshot): Promise<void> {
+  return writeTx(async (tx) => {
+    await tx.query(
+      `delete from time_off t using (select unnest($1::uuid[]) as p, unnest($2::date[]) as d) k
+       where t.person_id = k.p and t.date = k.d`,
+      [snap.keys.map((k) => k.personId), snap.keys.map((k) => k.date)],
+    )
+    if (snap.timeOff.length) {
+      await tx.query(
+        `insert into time_off (person_id, date, days)
+         select unnest($1::uuid[]), unnest($2::date[]), unnest($3::numeric[])`,
+        [snap.timeOff.map((t) => t.person_id), snap.timeOff.map((t) => t.date), snap.timeOff.map((t) => t.days)],
+      )
+    }
+    await restoreStaffedRows(tx, projectId, snap)
+  })
+}
+
 /** Annule un collage : remet les journées telles qu'elles étaient. */
 export function restoreStaffedCells(projectId: string, snap: StaffedSnapshot): Promise<void> {
-  return writeTx(async (tx) => {
+  return writeTx((tx) => restoreStaffedRows(tx, projectId, snap))
+}
+
+async function restoreStaffedRows(tx: Transaction, projectId: string, snap: StaffedSnapshot): Promise<void> {
+  {
     await tx.query(
       `delete from staffed_load s using (select unnest($2::uuid[]) as p, unnest($3::date[]) as d) t
        where s.project_id = $1 and s.person_id = t.p and s.date = t.d`,
@@ -792,5 +909,5 @@ export function restoreStaffedCells(projectId: string, snap: StaffedSnapshot): P
         ],
       )
     }
-  })
+  }
 }
