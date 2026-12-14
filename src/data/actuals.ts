@@ -9,25 +9,13 @@
  * comptent dans le consommé.
  */
 import type { Transaction } from '@electric-sql/pglite'
-import { checkDay, type WeekState } from '../domain/actuals'
-import { addDays, fmtShort, isWeekend, mondayOf, type IsoDate } from '../domain/dates'
+import { imputeActual, isActualDay, type WeekState } from '../domain/actuals'
+import { addDays, fmtShort, isWeekend, mondayOf, todayIso, type IsoDate } from '../domain/dates'
 import { holidaySet } from '../domain/holidays'
 import type { PlanVersion } from './plan'
 import { select, write, writeTx } from './sql'
 
 export type PersonDayLoad = { person_id: string; prestation_id: string; date: IsoDate; days: number }
-
-export type ActualWeekData = {
-  reference: PlanVersion | null
-  /** Prestations de la version de référence (pour ajouter un réalisé hors staffing). */
-  prestationIds: string[]
-  staffed: PersonDayLoad[]
-  actual: PersonDayLoad[]
-  state: Map<string, WeekState>
-  timeOff: { person_id: string; date: IsoDate; days: number }[]
-}
-
-export type WeekStatus = { week_start: IsoDate; validated: number; entered: number; staffed_people: number }
 
 const friday = (monday: IsoDate) => addDays(monday, 4)
 
@@ -38,65 +26,6 @@ async function referenceOf(projectId: string): Promise<PlanVersion | null> {
     [projectId],
   )
   return r ?? null
-}
-
-export async function getActualWeek(projectId: string, monday: IsoDate): Promise<ActualWeekData> {
-  const reference = await referenceOf(projectId)
-  const [prestations, staffed, actual, weeks, timeOff] = await Promise.all([
-    select<{ id: string }>(
-      `select p.id from prestation p join prestation_budget b on b.prestation_id = p.id and b.version_id = $1
-       order by p.sort_order, p.label`,
-      [reference?.id ?? '00000000-0000-0000-0000-000000000000'],
-    ),
-    select<PersonDayLoad>(
-      `select person_id, prestation_id, date::text as date, sum(days)::float8 as days from staffed_load
-       where project_id = $1 and date between $2 and $3 group by person_id, prestation_id, date`,
-      [projectId, monday, friday(monday)],
-    ),
-    select<PersonDayLoad>(
-      `select person_id, prestation_id, date::text as date, days::float8 as days from actual_load
-       where project_id = $1 and date between $2 and $3`,
-      [projectId, monday, friday(monday)],
-    ),
-    select<{ person_id: string; validated: boolean }>(
-      `select person_id, validated_at is not null as validated from actual_week where project_id = $1 and week_start = $2`,
-      [projectId, monday],
-    ),
-    select<{ person_id: string; date: IsoDate; days: number }>(
-      `select t.person_id, t.date::text as date, t.days::float8 as days
-       from time_off t join member m on m.person_id = t.person_id and m.project_id = $1
-       where t.date between $2 and $3`,
-      [projectId, monday, friday(monday)],
-    ),
-  ])
-  return {
-    reference,
-    prestationIds: prestations.map((p) => p.id),
-    staffed,
-    actual,
-    state: new Map(weeks.map((w) => [w.person_id, w.validated ? 'validated' : 'entered'])),
-    timeOff,
-  }
-}
-
-/** État des semaines du projet : personnes validées, en cours de saisie, et staffées. */
-export function listWeekStatuses(projectId: string): Promise<WeekStatus[]> {
-  return select<WeekStatus>(
-    `with w as (
-       select week_start,
-              count(*) filter (where validated_at is not null)::int as validated,
-              count(*) filter (where validated_at is null)::int as entered
-       from actual_week where project_id = $1 group by week_start),
-     s as (
-       select date_trunc('week', date)::date as week_start, count(distinct person_id)::int as staffed_people
-       from staffed_load where project_id = $1 group by 1)
-     select coalesce(w.week_start, s.week_start)::text as week_start,
-            coalesce(w.validated, 0) as validated, coalesce(w.entered, 0) as entered,
-            coalesce(s.staffed_people, 0) as staffed_people
-     from w full join s on s.week_start = w.week_start
-     order by 1`,
-    [projectId],
-  )
 }
 
 // ───────────── Écritures ─────────────
@@ -129,40 +58,208 @@ async function materialize(tx: Transaction, projectId: string, personId: string,
   return 'entered'
 }
 
-/** Saisit le réalisé d'une personne pour une prestation un jour donné (0 efface). */
-export function setActualCell(
+// ───────────── Saisie dans le calendrier du Staffing (SPEC §3.5, §4.6, 1.6) ─────────────
+
+/** Semaine d'une personne telle qu'avant une saisie (pour Ctrl + Z). */
+export type ActualSnapshot = { weeks: { personId: string; monday: IsoDate; state: WeekState; rows: PersonDayLoad[] }[] }
+
+export type ActualPasteResult = {
+  message: string
+  changed: number
+  missing: { date: IsoDate; q: number; why: string; who: string }[]
+  gaps: Map<string, number>
+  snapshot: ActualSnapshot
+}
+
+/** Saisie sans prestation désignée, sur un jour sans réalisé ni staffing dans la semaine. */
+export class NeedPrestationError extends Error {
+  constructor() {
+    super('Choisissez la prestation de ce réalisé (hors staffing).')
+  }
+}
+
+const NEED_PRESTATION = 'prestation à choisir'
+const DRY_RUN = 'dry-run'
+const Qa = (d: number) => Math.round(d * 4)
+const fmtQa = (q: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(Math.abs(q) / 4)
+
+/**
+ * Écrit du réalisé jour par jour (écrasement, zéros compris). Seules les
+ * semaines terminées sont modifiables ; un férié ou une semaine validée ne
+ * reçoit rien ; un congé ne bloque pas. `scope` : prestation imposée (calendrier
+ * regroupé par prestation) ; sinon imputation `imputeActual`. Une semaine
+ * proposée passe à l'état « saisie » dès qu'une valeur y change.
+ */
+async function applyActual(
+  tx: Transaction,
+  projectId: string,
+  cells: { personId: string; date: IsoDate; days: number }[],
+  scope: string | null,
+): Promise<ActualPasteResult> {
+  const frontier = mondayOf(todayIso())
+  const { rows: ov } = await tx.query<{ date: string; kind: 'added' | 'removed'; label: string }>(
+    `select date::text as date, kind, label from holiday_override`,
+  )
+  const dates = cells.map((c) => c.date).sort()
+  const holidays = dates.length ? holidaySet(dates[0], dates[dates.length - 1], ov) : new Set<IsoDate>()
+  const { rows: people } = await tx.query<{ id: string; first_name: string }>(
+    `select id, first_name from person where id = any($1::uuid[])`,
+    [[...new Set(cells.map((c) => c.personId))]],
+  )
+  const who = new Map(people.map((p) => [p.id, p.first_name]))
+  const weeks = new Map<string, ActualSnapshot['weeks'][number]>()
+  const missing: ActualPasteResult['missing'] = []
+  const gaps = new Map<string, number>()
+  let changed = 0
+  for (const c of cells) {
+    const name = who.get(c.personId) ?? ''
+    const target = Qa(c.days)
+    if (target < 0 || target > 4 || c.days * 4 !== Math.trunc(c.days * 4)) throw new Error('Charge au pas de 0,25 j, entre 0 et 1.')
+    if (!isActualDay(c.date, frontier)) {
+      missing.push({ date: c.date, q: c.days, why: 'semaine pas terminée', who: name })
+      continue
+    }
+    if (isWeekend(c.date)) continue
+    if (holidays.has(c.date)) {
+      if (target > 0) missing.push({ date: c.date, q: c.days, why: 'férié', who: name })
+      continue
+    }
+    const monday = mondayOf(c.date)
+    const wk = `${c.personId}|${monday}`
+    if (!weeks.has(wk)) {
+      const state = await weekState(tx, projectId, c.personId, monday)
+      const { rows } = await tx.query<PersonDayLoad>(
+        `select person_id, prestation_id, date::text as date, days::float8 as days from actual_load
+         where project_id = $1 and person_id = $2 and date between $3 and $4`,
+        [projectId, c.personId, monday, friday(monday)],
+      )
+      weeks.set(wk, { personId: c.personId, monday, state, rows })
+    }
+    const week = weeks.get(wk)!
+    if (week.state === 'validated') {
+      missing.push({ date: c.date, q: c.days, why: 'semaine validée', who: name })
+      continue
+    }
+    // Parts du jour telles qu'affichées : la proposition du staffing tant que la semaine n'est pas saisie.
+    const source = (await weekState(tx, projectId, c.personId, monday)) === 'suggested' ? 'staffed_load' : 'actual_load'
+    const { rows: dayRows } = await tx.query<{ prestation_id: string; days: number }>(
+      `select prestation_id, sum(days)::float8 as days from ${source}
+       where project_id = $1 and person_id = $2 and date = $3 group by prestation_id`,
+      [projectId, c.personId, c.date],
+    )
+    const parts = new Map(dayRows.map((r) => [r.prestation_id, Qa(r.days)]))
+    const before = [...parts.values()].reduce((a, b) => a + b, 0)
+    let next: Map<string, number> | null
+    if (scope) {
+      const others = before - (parts.get(scope) ?? 0)
+      if (others + target > 4) {
+        missing.push({ date: c.date, q: c.days, why: 'plus de 1 j ce jour-là', who: name })
+        continue
+      }
+      next = new Map(parts).set(scope, target)
+    } else {
+      const { rows: fb } = await tx.query<{ prestation_id: string }>(
+        `select prestation_id from staffed_load where project_id = $1 and person_id = $2 and date between $3 and $4
+         group by prestation_id order by sum(days) desc limit 1`,
+        [projectId, c.personId, monday, friday(monday)],
+      )
+      next = imputeActual(parts, target, fb[0]?.prestation_id ?? null)
+      if (!next) {
+        if (target > 0) missing.push({ date: c.date, q: c.days, why: NEED_PRESTATION, who: name })
+        continue
+      }
+    }
+    const after = [...next.values()].reduce((a, b) => a + b, 0)
+    if ([...next].every(([p, q]) => (parts.get(p) ?? 0) === q)) continue
+    await materialize(tx, projectId, c.personId, monday)
+    for (const [p, q] of next) {
+      if ((parts.get(p) ?? 0) === q) continue
+      await tx.query(`delete from actual_load where prestation_id = $1 and person_id = $2 and date = $3`, [p, c.personId, c.date])
+      if (q > 0) {
+        await tx.query(
+          `insert into actual_load (project_id, prestation_id, person_id, date, days) values ($1, $2, $3, $4, $5)`,
+          [projectId, p, c.personId, c.date, q / 4],
+        )
+      }
+    }
+    changed++
+    gaps.set(c.personId, (gaps.get(c.personId) ?? 0) + (after - before) / 4)
+  }
+  const total = [...gaps.values()].reduce((a, b) => a + b, 0)
+  return {
+    message: `${changed} cellule${changed > 1 ? 's' : ''} de réalisé modifiée${changed > 1 ? 's' : ''} (${total >= 0 ? '+' : '−'}${fmtQa(Qa(total))} j).`,
+    changed,
+    missing,
+    gaps,
+    snapshot: { weeks: [...weeks.values()] },
+  }
+}
+
+/**
+ * Saisit le réalisé d'une personne un jour donné (0 efface). Sans prestation,
+ * imputation automatique ; NeedPrestationError s'il faut la choisir.
+ */
+export function setActualDay(
   projectId: string,
   personId: string,
-  prestationId: string,
   date: IsoDate,
   days: number,
-): Promise<void> {
+  prestationId: string | null,
+): Promise<ActualSnapshot> {
   return writeTx(async (tx) => {
-    if (isWeekend(date)) throw new Error('Jour non ouvré.')
-    const { rows: ov } = await tx.query<{ date: string; kind: 'added' | 'removed'; label: string }>(
-      `select date::text as date, kind, label from holiday_override`,
-    )
-    if (holidaySet(date, date, ov).has(date)) throw new Error(`${fmtShort(date)} est férié.`)
-    const monday = mondayOf(date)
-    if ((await materialize(tx, projectId, personId, monday)) === 'validated') {
-      throw new Error('Semaine validée : rouvrez-la pour la modifier.')
-    }
-    const { rows } = await tx.query<{ others: number }>(
-      `select coalesce(sum(days), 0)::float8 as others from actual_load
-       where project_id = $1 and person_id = $2 and date = $3 and prestation_id <> $4`,
-      [projectId, personId, date, prestationId],
-    )
-    const err = checkDay(rows[0].others, days)
-    if (err) throw new Error(err)
-    await tx.query(`delete from actual_load where prestation_id = $1 and person_id = $2 and date = $3`, [
-      prestationId,
-      personId,
-      date,
-    ])
-    if (days > 0) {
+    const r = await applyActual(tx, projectId, [{ personId, date, days }], prestationId)
+    const miss = r.missing[0]
+    if (miss?.why === NEED_PRESTATION) throw new NeedPrestationError()
+    if (miss) throw new Error(`${fmtShort(date)} : ${miss.why}.`)
+    return r.snapshot
+  })
+}
+
+/** Collage, Retour arrière et Suppr sur le réalisé. `dryRun` : aperçu sans écrire. */
+export async function pasteActualCells(
+  projectId: string,
+  cells: { personId: string; date: IsoDate; days: number }[],
+  scope: string | null,
+  dryRun = false,
+): Promise<ActualPasteResult> {
+  if (!dryRun) return writeTx((tx) => applyActual(tx, projectId, cells, scope))
+  let preview: ActualPasteResult | undefined
+  try {
+    await writeTx(async (tx) => {
+      preview = await applyActual(tx, projectId, cells, scope)
+      throw new Error(DRY_RUN)
+    })
+  } catch (e) {
+    if (!preview) throw e
+  }
+  return preview!
+}
+
+/** Annule une saisie : remet les semaines touchées dans leur état d'avant. */
+export function restoreActualCells(projectId: string, snap: ActualSnapshot): Promise<void> {
+  return writeTx(async (tx) => {
+    for (const w of snap.weeks) {
+      await tx.query(`delete from actual_load where project_id = $1 and person_id = $2 and date between $3 and $4`, [
+        projectId,
+        w.personId,
+        w.monday,
+        friday(w.monday),
+      ])
+      await tx.query(`delete from actual_week where project_id = $1 and person_id = $2 and week_start = $3`, [
+        projectId,
+        w.personId,
+        w.monday,
+      ])
+      if (w.state === 'suggested') continue
+      for (const r of w.rows) {
+        await tx.query(
+          `insert into actual_load (project_id, prestation_id, person_id, date, days) values ($1, $2, $3, $4, $5)`,
+          [projectId, r.prestation_id, r.person_id, r.date, r.days],
+        )
+      }
       await tx.query(
-        `insert into actual_load (project_id, prestation_id, person_id, date, days) values ($1, $2, $3, $4, $5)`,
-        [projectId, prestationId, personId, date, days],
+        `insert into actual_week (project_id, person_id, week_start, validated_at) values ($1, $2, $3, ${w.state === 'validated' ? 'now()' : 'null'})`,
+        [projectId, w.personId, w.monday],
       )
     }
   })
@@ -182,11 +279,11 @@ export function validateWeek(projectId: string, monday: IsoDate, personIds: stri
   })
 }
 
-/** Rouvre une semaine validée : la saisie redevient modifiable et ne compte plus dans le consommé. */
-export function reopenWeek(projectId: string, personId: string, monday: IsoDate): Promise<void> {
+/** Rouvre la semaine validée de ces personnes : la saisie redevient modifiable et ne compte plus dans le consommé. */
+export function reopenWeek(projectId: string, monday: IsoDate, personIds: string[]): Promise<void> {
   return write(
-    `update actual_week set validated_at = null where project_id = $1 and person_id = $2 and week_start = $3`,
-    [projectId, personId, monday],
+    `update actual_week set validated_at = null where project_id = $1 and week_start = $2 and person_id = any($3::uuid[])`,
+    [projectId, monday, personIds],
   )
 }
 

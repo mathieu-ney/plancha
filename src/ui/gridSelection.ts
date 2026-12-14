@@ -302,6 +302,13 @@ export type GridAdapter<S> = {
   rows: string[]
   /** Copier-coller possible (échelle Jour, calendrier modifiable). */
   canPaste: boolean
+  /** Semaine type possible sur ces dates (par défaut : oui). */
+  repeatable?: (dates: IsoDate[]) => boolean
+  /**
+   * Contrôle d'une modification sur ces dates (sélection entière, cellules
+   * vides comprises) : message de refus, ou null.
+   */
+  guard?: (dates: IsoDate[]) => string | null
   valueOf: (row: string, col: string) => number
   parentOf: (row: string) => string | undefined
   /** Identifiant à écrire pour une ligne modifiable (personne, ressource), sinon null. */
@@ -346,6 +353,8 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
       showToast(nothing, 'error')
       return
     }
+    const refused = a.guard?.(cells.map((c) => c.date))
+    if (refused) return showToast(refused, 'error')
     await run(() => a.paste(cells, false, opts))
   }
 
@@ -408,6 +417,8 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
       .cells()
       .filter((c) => a.rows.includes(c.row) && a.targetOf(c.row) !== null)
       .map((c) => ({ row: a.rows.indexOf(c.row), date: c.col, value: a.valueOf(c.row, c.col) }))
+    const refused = a.guard?.(cells.map((c) => c.date))
+    if (refused) return showToast(refused, 'error')
     // Suppr remet tout à 0 (congés compris) : même les cellules déjà vides passent, pour leurs congés.
     const writes =
       mode === 'clear' && a.absence ? cells.map((c) => ({ row: c.row, date: c.date, value: 0 })) : eraseWrites(cells, mode)
@@ -467,7 +478,11 @@ export function useGridClipboard<S>(sel: GridSelection, a: GridAdapter<S>) {
     .filter((c) => a.rows.includes(c.row))
     .map((c) => ({ row: a.rows.indexOf(c.row), date: c.col }))
   const canRepeat =
-    a.canPaste && gridCells.length > 0 && coversWholeWeeks(gridCells) && sel.cells().some((c) => a.targetOf(c.row) !== null)
+    a.canPaste &&
+    gridCells.length > 0 &&
+    coversWholeWeeks(gridCells) &&
+    sel.cells().some((c) => a.targetOf(c.row) !== null) &&
+    (a.repeatable?.(gridCells.map((c) => c.date)) ?? true)
 
   /** Cellules d'une répétition jusqu'à une date. */
   const repeatWrites = (until: IsoDate) => {

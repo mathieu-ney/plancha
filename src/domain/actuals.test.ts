@@ -1,38 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import { checkDay, personWeek } from './actuals'
+import { imputeActual, isActualDay } from './actuals'
 
-const staffed = [
-  { prestationId: 'A', date: '2026-11-30', days: 1 },
-  { prestationId: 'A', date: '2026-12-01', days: 0.5 },
-  { prestationId: 'B', date: '2026-12-01', days: 0.5 },
-]
-
-describe('Semaine de réalisé', () => {
-  it('pré-remplie depuis le staffing tant que rien n’est saisi', () => {
-    const w = personWeek('suggested', staffed, [])
-    expect(w.map((l) => [l.prestationId, l.total, l.staffed])).toEqual([
-      ['A', 1.5, 1.5],
-      ['B', 0.5, 0.5],
-    ])
+describe('Réalisé saisi dans le calendrier (1.6)', () => {
+  it('frontière : seules les semaines terminées sont en réalisé', () => {
+    expect(isActualDay('2026-12-11', '2026-12-14')).toBe(true)
+    expect(isActualDay('2026-12-14', '2026-12-14')).toBe(false)
   })
 
-  it('une fois saisie, seule la saisie compte (zéros compris), le staffé reste en repère', () => {
-    const w = personWeek('entered', staffed, [{ prestationId: 'A', date: '2026-11-30', days: 0.75 }])
-    expect(w.map((l) => [l.prestationId, l.total, l.staffed])).toEqual([
-      ['A', 0.75, 1.5],
-      ['B', 0, 0.5],
-    ])
+  it('un ajout va à la plus grosse part du jour', () => {
+    const r = imputeActual(new Map([['A', 1], ['B', 2]]), 4, null)!
+    expect(Object.fromEntries(r)).toEqual({ A: 1, B: 3 })
   })
 
-  it('une prestation hors staffing peut être ajoutée (décision 6)', () => {
-    const w = personWeek('entered', [], [], ['C'])
-    expect(w).toHaveLength(1)
-    expect(w[0].prestationId).toBe('C')
+  it('sans part ce jour-là, à la prestation la plus staffée de la semaine', () => {
+    expect(Object.fromEntries(imputeActual(new Map(), 2, 'C')!)).toEqual({ C: 2 })
   })
 
-  it('refuse plus de 1 j par jour', () => {
-    expect(checkDay(0.5, 0.5)).toBeNull()
-    expect(checkDay(0.75, 0.5)).toMatch(/Plus de 1 j/)
-    expect(checkDay(0, 0.3)).toMatch(/pas de 0,25/)
+  it('sans part ni staffing de la semaine : la prestation est à choisir', () => {
+    expect(imputeActual(new Map(), 2, null)).toBeNull()
+  })
+
+  it('un retrait est pris sur les plus grosses parts', () => {
+    const r = imputeActual(new Map([['A', 1], ['B', 2]]), 1, null)!
+    expect(Object.fromEntries(r)).toEqual({ A: 1, B: 0 })
+  })
+
+  it('0 efface toutes les parts', () => {
+    expect(Object.fromEntries(imputeActual(new Map([['A', 1], ['B', 2]]), 0, null)!)).toEqual({ A: 0, B: 0 })
   })
 })

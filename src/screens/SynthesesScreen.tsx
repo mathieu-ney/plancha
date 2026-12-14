@@ -110,7 +110,7 @@ function ProjectView({ projectId, data, high, low }: { projectId: string; data: 
           {whereNow.unvalidatedWeeks > 0 && (
             <p className="kpi-note warn-text">
               {whereNow.unvalidatedWeeks} semaine{whereNow.unvalidatedWeeks > 1 ? 's' : ''} terminée{whereNow.unvalidatedWeeks > 1 ? 's' : ''} non
-              validée{whereNow.unvalidatedWeeks > 1 ? 's' : ''} : consommé incomplet (<a href={`#/p/${projectId}/realise`}>Réalisé</a>).
+              validée{whereNow.unvalidatedWeeks > 1 ? 's' : ''} : consommé incomplet (<a href={`#/p/${projectId}/staffing`}>Staffing</a>).
             </p>
           )}
           {whereNow.main && Math.abs(whereNow.main.money.consumed - whereNow.main.money.expected) >= 1 && (
@@ -735,13 +735,13 @@ function AlertItem({ projectId, data, a }: { projectId: string; data: SynthesisD
       return (
         <li>
           <Level a={a} />
-          <a href={`#/p/${projectId}/realise/${mondayOf(a.week)}`} className="what">
+          <a href={`#/p/${projectId}/staffing/${mondayOf(a.week)}`} className="what">
             <strong>Semaine du {fmtShort(a.week)}</strong>
             <small>{a.people.length} personne{a.people.length > 1 ? 's' : ''}</small>
           </a>
           <span className="muted why">{a.people.join(', ')}</span>
-          <a href={`#/p/${projectId}/realise/${mondayOf(a.week)}`} className="go">
-            Réalisé →
+          <a href={`#/p/${projectId}/staffing/${mondayOf(a.week)}`} className="go">
+            Staffing →
           </a>
         </li>
       )

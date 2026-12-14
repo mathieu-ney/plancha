@@ -9,7 +9,7 @@
  */
 import type { Transaction } from '@electric-sql/pglite'
 import { getDb } from '../db/client'
-import { addDays, eachDay, fmtShort, isWeekend, mondayOf, type IsoDate } from '../domain/dates'
+import { addDays, eachDay, fmtShort, isWeekend, mondayOf, todayIso, type IsoDate } from '../domain/dates'
 import { holidaySet } from '../domain/holidays'
 import { coverDay, imputeStaffing, type CoverageSlot } from '../domain/staffing'
 import { trimToCapacity } from '../domain/synthesis'
@@ -36,6 +36,9 @@ export type StaffingData = {
   timeOff: { person_id: string; date: IsoDate; days: number }[]
   /** Charge staffée des membres sur leurs autres projets, par jour. */
   elsewhere: { person_id: string; date: IsoDate; days: number }[]
+  /** Réalisé saisi (semaines saisies ou validées) et état des semaines (SPEC §3.5, 1.6). */
+  actual: { person_id: string; prestation_id: string; date: IsoDate; days: number }[]
+  weeks: { person_id: string; week_start: IsoDate; validated: boolean }[]
 }
 
 type Query = <T>(sql: string, params?: unknown[]) => Promise<T[]>
@@ -52,7 +55,7 @@ async function loadData(q: Query, projectId: string): Promise<StaffingData & { p
     [projectId],
   )
   const refId = reference?.id ?? '00000000-0000-0000-0000-000000000000'
-  const [prestations, lines, resources, planned, staffed, timeOff, elsewhere] = await Promise.all([
+  const [prestations, lines, resources, planned, staffed, timeOff, elsewhere, actual, weeks] = await Promise.all([
     q<{ id: string }>(
       `select p.id from prestation p join prestation_budget b on b.prestation_id = p.id and b.version_id = $1
        order by p.sort_order, p.label`,
@@ -90,6 +93,14 @@ async function loadData(q: Query, projectId: string): Promise<StaffingData & { p
        group by s.person_id, s.date`,
       [projectId, project.s, project.e],
     ),
+    q<StaffingData['actual'][number]>(
+      `select person_id, prestation_id, date::text as date, days::float8 as days from actual_load where project_id = $1`,
+      [projectId],
+    ),
+    q<StaffingData['weeks'][number]>(
+      `select person_id, week_start::text as week_start, validated_at is not null as validated from actual_week where project_id = $1`,
+      [projectId],
+    ),
   ])
   return {
     project,
@@ -101,8 +112,14 @@ async function loadData(q: Query, projectId: string): Promise<StaffingData & { p
     staffed,
     timeOff,
     elsewhere,
+    actual,
+    weeks,
   }
 }
+
+/** Premier jour encore en mode staffing : le lundi de la semaine en cours (SPEC §3.5, 1.6). */
+const staffingFrontier = () => mondayOf(todayIso())
+const PAST_WEEK = 'Semaine terminée : on y saisit le réalisé, plus le staffing.'
 
 export async function getStaffing(projectId: string): Promise<StaffingData> {
   const { project: _p, ...data } = await loadData((sql, params) => select(sql, params ?? []), projectId)
@@ -423,6 +440,7 @@ export function setStaffedCell(
 ): Promise<string> {
   return writeTx(async (tx) => {
     if (days < 0 || days > 1 || days * 4 !== Math.trunc(days * 4)) throw new Error('Charge au pas de 0,25 j, 1 j au plus.')
+    if (date < staffingFrontier()) throw new Error(PAST_WEEK)
     const m = await StaffingModel.load(tx, projectId)
     const moves = m.setDay(personId, date, Q(days), prestationFilter)
     await m.flush(tx)
@@ -445,6 +463,8 @@ export function staffPeriod(
 ): Promise<string> {
   return writeTx(async (tx) => {
     if (from > to) throw new Error('Période invalide.')
+    if (to < staffingFrontier()) throw new Error(PAST_WEEK)
+    if (from < staffingFrontier()) from = staffingFrontier()
     const m = await StaffingModel.load(tx, projectId)
     const target = Q(daysPerDay)
     const missing: { date: IsoDate; q: number; why: string }[] = []
@@ -486,7 +506,7 @@ export function assignGeneric(
     let placed = 0
     const missing: { date: IsoDate; q: number; why: string }[] = []
     for (const d of m.plannedDays(genericId)) {
-      if (d < from || d > to) continue
+      if (d < from || d > to || d < staffingFrontier()) continue
       const r = m.cover(personId, genericId, d)
       placed += r.placed
       if (r.missing) missing.push({ date: d, q: r.missing, why: m.capacity(personId, d) < 4 ? 'congé' : 'déjà staffé' })
@@ -713,6 +733,10 @@ export async function pasteStaffedCells(
     for (const c of cells) {
       const name = who.get(c.personId) ?? ''
       const target = Q(c.days)
+      if (c.date < staffingFrontier()) {
+        missing.push({ date: c.date, q: c.days, why: 'semaine terminée', who: name })
+        continue
+      }
       if (locked.has(`${c.personId}|${mondayOf(c.date)}`)) {
         missing.push({ date: c.date, q: c.days, why: 'semaine validée', who: name })
         continue

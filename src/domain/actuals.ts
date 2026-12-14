@@ -1,55 +1,42 @@
 /**
  * Réalisé (SPEC §3.5, décisions 5 et 6) : semaine d'une personne, pré-remplie
- * depuis le staffing tant qu'elle n'est pas saisie.
+ * depuis le staffing tant qu'elle n'est pas saisie ; saisie dans le calendrier du Staffing (1.6).
  */
 import type { IsoDate } from './dates'
-
-export type DayLoad = { prestationId: string; date: IsoDate; days: number }
 
 /** suggested : rien de saisi, le staffing est proposé ; entered : saisie en cours ; validated : validée. */
 export type WeekState = 'suggested' | 'entered' | 'validated'
 
-export type WeekLine = {
-  prestationId: string
-  /** Valeur affichée par jour (saisie, ou suggestion du staffing). */
-  days: Map<IsoDate, number>
-  total: number
-  /** Staffé sur la semaine pour cette prestation (repère). */
-  staffed: number
-}
+/**
+ * Frontière staffing / réalisé (SPEC §3.5, 1.6) : le réalisé se saisit sur les
+ * semaines terminées, avant le lundi de la semaine en cours.
+ */
+export const isActualDay = (date: IsoDate, frontier: IsoDate) => date < frontier
 
 /**
- * Lignes d'une personne pour une semaine : une par prestation présente dans le
- * staffing ou dans la saisie. Une semaine non saisie montre le staffing.
+ * Imputation d'une saisie de réalisé sans prestation désignée (calendrier
+ * regroupé par rôle), en quarts de jour. Un ajout va à la plus grosse part du
+ * jour, à défaut à `fallback` (prestation la plus staffée de la semaine) ; un
+ * retrait est pris sur les plus grosses parts. Renvoie les nouvelles parts
+ * (zéros compris, pour effacer), ou null s'il faut choisir la prestation.
  */
-export function personWeek(state: WeekState, staffed: DayLoad[], actual: DayLoad[], extra: string[] = []): WeekLine[] {
-  const source = state === 'suggested' ? staffed : actual
-  const order: string[] = []
-  const lines = new Map<string, WeekLine>()
-  const line = (id: string) => {
-    let l = lines.get(id)
-    if (!l) {
-      l = { prestationId: id, days: new Map(), total: 0, staffed: 0 }
-      lines.set(id, l)
-      order.push(id)
-    }
-    return l
+export function imputeActual(parts: Map<string, number>, target: number, fallback: string | null): Map<string, number> | null {
+  const next = new Map(parts)
+  const total = [...parts.values()].reduce((a, b) => a + b, 0)
+  let delta = target - total
+  const largest = () => [...next].filter(([, q]) => q > 0).sort((a, b) => b[1] - a[1])[0]?.[0]
+  if (delta > 0) {
+    const to = largest() ?? fallback
+    if (!to) return null
+    next.set(to, (next.get(to) ?? 0) + delta)
+    return next
   }
-  for (const s of staffed) line(s.prestationId).staffed += s.days
-  for (const a of source) {
-    const l = line(a.prestationId)
-    l.days.set(a.date, (l.days.get(a.date) ?? 0) + a.days)
-    l.total += a.days
+  while (delta < 0) {
+    const from = largest()
+    if (!from) break
+    const take = Math.min(next.get(from)!, -delta)
+    next.set(from, next.get(from)! - take)
+    delta += take
   }
-  for (const id of extra) line(id)
-  return order.map((id) => lines.get(id)!)
-}
-
-/** Un réalisé saisi : 0 à 1 j par jour, au pas de 0,25 j ; total du jour ≤ 1 j. */
-export function checkDay(otherLinesOfDay: number, value: number): string | null {
-  if (!Number.isFinite(value) || value < 0 || value > 1 || value * 4 !== Math.trunc(value * 4)) {
-    return 'Charge au pas de 0,25 j, entre 0 et 1.'
-  }
-  if (otherLinesOfDay + value > 1 + 1e-9) return 'Plus de 1 j ce jour-là pour cette personne.'
-  return null
+  return next
 }

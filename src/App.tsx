@@ -5,7 +5,6 @@ import { ReferentialScreen } from './screens/ReferentialScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { PlanScreen } from './screens/PlanScreen'
 import { StaffingScreen } from './screens/StaffingScreen'
-import { RealiseScreen } from './screens/RealiseScreen'
 import { SynthesesScreen } from './screens/SynthesesScreen'
 import { ToastHost } from './ui/components'
 import { ConfirmHost } from './ui/confirm'
@@ -16,8 +15,7 @@ import { navigate, useDbOwnership, useQuery, useRoute } from './ui/hooks'
 const PROJECT_NAV = [
   { slug: 'plan', label: 'Plan de charge', step: 1 },
   { slug: 'staffing', label: 'Staffing', step: 2 },
-  { slug: 'realise', label: 'Réalisé', step: 3 },
-  { slug: 'syntheses', label: 'Synthèses', step: 4 },
+  { slug: 'syntheses', label: 'Synthèses', step: 3 },
 ] as const
 
 export default function App() {
@@ -80,10 +78,9 @@ function Workspace() {
         <SettingsScreen projectId={projectId} />
       ) : section === 'plan' ? (
         <PlanScreen projectId={projectId} />
-      ) : section === 'staffing' ? (
+      ) : section === 'staffing' || section === 'realise' ? (
+        // Le réalisé se saisit dans le Staffing (SPEC 1.6) : les anciens liens « realise » y mènent.
         <StaffingScreen projectId={projectId} focus={focusDate} />
-      ) : section === 'realise' ? (
-        <RealiseScreen projectId={projectId} focus={focusDate} />
       ) : section === 'syntheses' ? (
         <SynthesesScreen projectId={projectId} view={sub === 'alertes' ? 'alertes' : 'projet'} />
       ) : null

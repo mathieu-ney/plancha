@@ -776,3 +776,26 @@ table.cal thead .sprint-link.selectable:hover { color: var(--accent); text-decor
 .notice .hint { margin-left: 4px; }
 table.spread-lines tr.spread-group th { background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; padding-top: 10px; }
 .toast .toast-action { font-weight: 600; opacity: 1; text-decoration: underline; text-underline-offset: 2px; }
+
+/* ── Réalisé dans le Staffing (SPEC 1.6) ── */
+table.cal td.cell.actual { opacity: 1; }
+table.cal td.cell.actual.suggested { font-style: italic; opacity: .55; }
+table.cal td.cell.actual.validated { box-shadow: inset 0 -2px 0 #4e8f63; }
+table.cal td.cell.actual.validated.editable { cursor: default; }
+table.cal td.cell.differs { background-image: linear-gradient(45deg, #2563eb 0 5px, transparent 5px); }
+table.cal td.frontier { box-shadow: inset 2px 0 0 var(--accent); }
+table.cal tr.actual-row th.sticky { background: var(--bg); font-size: 13px; padding-left: 8px; }
+table.cal tr.actual-row th.sticky .role-head { display: flex; align-items: center; gap: 6px; }
+table.cal tr.actual-row th.sticky .muted { font-size: 11px; font-weight: 400; }
+table.cal td.actual-week { text-align: center; height: 26px; background: var(--bg); border-radius: 4px; }
+table.cal td.actual-week.future { background: none; text-align: left; font-size: 11px; padding-left: 6px; }
+table.cal td.actual-week .chip { border: 0; cursor: pointer; font: inherit; font-size: 11px; }
+table.cal tr.add-row select { width: 100%; font-size: 11.5px; }
+.legend .sw.actual-suggested { background: #b9e3c6; opacity: .55; }
+.legend .sw.actual-differs { background: linear-gradient(45deg, #2563eb 0 6px, #eef0f4 6px); }
+.legend .sw.actual-validated { background: #b9e3c6; box-shadow: inset 0 -2px 0 #4e8f63; }
+.ctx-backdrop { position: fixed; inset: 0; z-index: 60; }
+.ctx-menu { position: fixed; min-width: 220px; max-width: 280px; background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgb(15 23 42 / 16%); padding: 4px; display: flex; flex-direction: column; }
+.ctx-menu .ctx-title { font-size: 11px; color: var(--muted, #6b7080); padding: 6px 8px 4px; }
+.ctx-menu button { text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 6px; font: inherit; font-size: 13px; cursor: pointer; }
+.ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--surface-2); outline: none; }

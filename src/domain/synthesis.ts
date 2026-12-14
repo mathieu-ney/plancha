@@ -568,17 +568,17 @@ export function buildAlerts(input: SynthesisInput, projectName: string): Alert[]
     })
   }
 
-  // Réalisé non validé : semaines terminées avec du staffing ou une saisie non validée.
+  // Réalisé non validé : semaines terminées (avant la semaine en cours, SPEC §3.5) avec du staffing ou une saisie non validée.
   const weeks = new Map<IsoDate, Set<string>>()
   for (const s of input.staffed) {
     const w = mondayOf(s.date)
-    if (addDays(w, 4) >= today) continue
+    if (w >= mondayOf(today)) continue
     if (input.validated.has(`${s.person_id}|${w}`)) continue
     weeks.set(w, (weeks.get(w) ?? new Set()).add(s.person_id))
   }
   for (const k of input.entered) {
     const [person, w] = k.split('|')
-    if (addDays(w, 4) >= today) continue
+    if (w >= mondayOf(today)) continue
     weeks.set(w, (weeks.get(w) ?? new Set()).add(person))
   }
   for (const [week, people] of [...weeks].sort(([a], [b]) => a.localeCompare(b))) {

@@ -5,17 +5,27 @@ import {
   getStaffing,
   listHolidayOverrides,
   listPrestations,
+  NeedPrestationError,
+  pasteActualCells,
   pasteStaffedCells,
+  reopenWeek,
+  resetWeekToStaffing,
+  restoreActualCells,
   restoreStaffedCells,
+  setActualDay,
   setStaffedCell,
   staffPeriod,
+  validateWeek,
+  type ActualSnapshot,
   type Member,
   type PrestationInfo,
   type ProjectSettings,
   type StaffedSnapshot,
   type StaffingData,
 } from '../data'
+import { isActualDay, type WeekState } from '../domain/actuals'
 import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
+import { ExtraCostsModal } from './ExtraCostsModal'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
 import { parseNum, showToast } from '../ui/actions'
@@ -78,6 +88,19 @@ type ViewProps = {
 }
 
 type Assigning = { genericId: string; personId: string; from: IsoDate; to: IsoDate }
+/** Saisie de réalisé en attente du choix de la prestation (réalisé hors staffing). */
+type AskPresta = { member: Member; date: IsoDate; days: number; prestationId: string }
+type MenuItem = { label: string; onClick: () => void; hint?: string }
+type MenuState = { x: number; y: number; title: string; items: MenuItem[] }
+/** Instantané pour Ctrl + Z : staffing ou réalisé, selon le côté de la frontière. */
+type Snap = { staffed: StaffedSnapshot } | { actual: ActualSnapshot }
+
+const CROSSING = 'La sélection chevauche le réalisé et le staffing : agissez sur l’un ou l’autre.'
+const STATE_LABEL: Record<WeekState, string> = {
+  suggested: 'proposé (staffing)',
+  entered: 'saisi, à valider',
+  validated: 'validé',
+}
 type PeriodForm = { personId: string; prestationId: string; from: IsoDate; to: IsoDate; perDay: string }
 
 function StaffingView({ projectId, focus, settings, prestations, staffing, holidays }: ViewProps) {
@@ -95,6 +118,14 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const [assigning, setAssigning] = useState<Assigning | null>(null)
   const [period, setPeriod] = useState<PeriodForm | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [askPresta, setAskPresta] = useState<AskPresta | null>(null)
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [costsOpen, setCostsOpen] = useState(false)
+  /** Personnes ajoutées à la main sous une prestation (réalisé hors staffing). */
+  const [extraPeople, setExtraPeople] = useState<Map<string, Set<string>>>(new Map())
+  // Frontière (SPEC §3.5, 1.6) : avant le lundi de la semaine en cours, réalisé ; ensuite, staffing.
+  const frontier = mondayOf(today)
+  const isPast = (d: IsoDate) => isActualDay(d, frontier)
   const toggleRole = (id: string) =>
     setCollapsed((c) => {
       const n = new Set(c)
@@ -112,13 +143,36 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   // ── Agrégats par jour ──
   const model = useMemo(() => {
     const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v)
-    const staffedParts = new Map<string, Map<string, number>>() // personne|date → prestation → j
+    const addPart = (m: Map<string, Map<string, number>>, k: string, p: string, v: number) => {
+      const parts = m.get(k) ?? new Map<string, number>()
+      parts.set(p, (parts.get(p) ?? 0) + v)
+      m.set(k, parts)
+    }
+    // État des semaines de réalisé : personne|lundi.
+    const weekState = new Map<string, WeekState>(
+      staffing.weeks.map((w) => [`${w.person_id}|${w.week_start}`, w.validated ? 'validated' : 'entered']),
+    )
+    // Une semaine passée saisie ou validée montre le réalisé ; sinon (proposée, ou pas encore terminée), le staffing.
+    const showsActual = (personId: string, d: IsoDate) =>
+      isActualDay(d, frontier) && weekState.has(`${personId}|${mondayOf(d)}`)
+    const weekPeople = new Map<IsoDate, Set<string>>() // lundi → personnes avec staffing ou réalisé
+    const rawParts = new Map<string, Map<string, number>>() // personne|date → prestation → j staffés
+    const staffedParts = new Map<string, Map<string, number>>() // personne|date → prestation → j affichés
     const covered = new Map<string, number>() // générique|date|prestation → j
     const covers = new Map<string, Set<string>>() // personne|date → ressources couvertes
     const roleStaffed = new Map<string, number>() // rôle|date
     const rolePhaseStaffed = new Map<string, number>() // rôle|phase
     const prestaStaffed = new Map<string, number>() // prestation|date
-    const personPresta = new Set<string>() // personne|prestation (staffée au moins un jour)
+    const personPresta = new Set<string>() // personne|prestation (chargée au moins un jour)
+    const shown = (personId: string, prestationId: string, date: IsoDate, days: number) => {
+      if (!keep(prestationId)) return
+      const role = roleOfPerson.get(personId)
+      addPart(staffedParts, `${personId}|${date}`, prestationId, days)
+      if (role) add(roleStaffed, `${role}|${date}`, days)
+      add(prestaStaffed, `${prestationId}|${date}`, days)
+      add(prestaStaffed, `${prestaById.get(prestationId)?.phase_id}|${date}`, days) // total de la phase
+      personPresta.add(`${personId}|${prestationId}`)
+    }
     for (const s of staffing.staffed) {
       if (s.generic_resource_id) {
         add(covered, `${s.generic_resource_id}|${s.date}|${s.prestation_id}`, s.days)
@@ -127,15 +181,15 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       }
       const role = roleOfPerson.get(s.person_id)
       if (role) add(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
-      if (!keep(s.prestation_id)) continue
-      const k = `${s.person_id}|${s.date}`
-      const parts = staffedParts.get(k) ?? new Map<string, number>()
-      parts.set(s.prestation_id, (parts.get(s.prestation_id) ?? 0) + s.days)
-      staffedParts.set(k, parts)
-      if (role) add(roleStaffed, `${role}|${s.date}`, s.days)
-      add(prestaStaffed, `${s.prestation_id}|${s.date}`, s.days)
-      add(prestaStaffed, `${prestaById.get(s.prestation_id)?.phase_id}|${s.date}`, s.days) // total de la phase
-      personPresta.add(`${s.person_id}|${s.prestation_id}`)
+      const w = mondayOf(s.date)
+      weekPeople.set(w, (weekPeople.get(w) ?? new Set()).add(s.person_id))
+      if (keep(s.prestation_id)) addPart(rawParts, `${s.person_id}|${s.date}`, s.prestation_id, s.days)
+      if (!showsActual(s.person_id, s.date)) shown(s.person_id, s.prestation_id, s.date, s.days)
+    }
+    for (const a of staffing.actual) {
+      const w = mondayOf(a.date)
+      weekPeople.set(w, (weekPeople.get(w) ?? new Set()).add(a.person_id))
+      if (showsActual(a.person_id, a.date)) shown(a.person_id, a.prestation_id, a.date, a.days)
     }
     const rolePlan = new Map<string, number>() // rôle|date
     const remaining = new Map<string, number>() // générique|date
@@ -172,6 +226,9 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const elsewhere = new Map(staffing.elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days]))
     return {
       staffedParts,
+      rawParts,
+      weekState,
+      weekPeople,
       covers,
       roleStaffed,
       rolePlan,
@@ -189,12 +246,19 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       elsewhere,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [staffing, filter, prestaById, resById, roleOfPerson, inRef])
+  }, [staffing, filter, prestaById, resById, roleOfPerson, inRef, frontier])
 
+  /** Charge affichée : réalisé sur une semaine passée saisie ou validée, staffing sinon. */
   const staffedOn = (personId: string, d: IsoDate, scope: string | null = null) => {
     const parts = model.staffedParts.get(`${personId}|${d}`)
     return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
   }
+  /** Charge staffée (repère du réalisé). */
+  const rawStaffedOn = (personId: string, d: IsoDate, scope: string | null = null) => {
+    const parts = model.rawParts.get(`${personId}|${d}`)
+    return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
+  }
+  const weekStateOf = (personId: string, d: IsoDate): WeekState => model.weekState.get(`${personId}|${mondayOf(d)}`) ?? 'suggested'
   const remainingOn = (genericId: string, d: IsoDate, scope: string | null = null) =>
     scope ? (model.remainingParts.get(`${genericId}|${d}`)?.get(scope) ?? 0) : (model.remaining.get(`${genericId}|${d}`) ?? 0)
 
@@ -233,7 +297,12 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           presta: p,
           phase: ph,
           people: members
-            .filter((m) => model.personPresta.has(`${m.person.id}|${p.id}`) || roleIds.has(m.role_id))
+            .filter(
+              (m) =>
+                model.personPresta.has(`${m.person.id}|${p.id}`) ||
+                roleIds.has(m.role_id) ||
+                !!extraPeople.get(p.id)?.has(m.person.id),
+            )
             .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || name(a).localeCompare(name(b))),
           generics: staffing.resources
             // À l'échelle Jour : seulement ce qui reste à pourvoir dans les semaines affichées.
@@ -261,6 +330,24 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     }
   }
 
+  /** Écriture sans message de retour (réalisé, validation). */
+  const run = (p: Promise<unknown>, done?: string) => write(p.then(() => done ?? ''), (msg) => msg && showToast(msg))
+
+  /** Saisie d'un jour de réalisé ; demande la prestation s'il n'y a ni réalisé ni staffing à reprendre. */
+  const commitActual = async (m: Member, d: IsoDate, v: number, prestationId: string | null) => {
+    setSaving((n) => n + 1)
+    try {
+      await setActualDay(projectId, m.person.id, d, v, prestationId)
+      return true
+    } catch (e) {
+      if (e instanceof NeedPrestationError) setAskPresta({ member: m, date: d, days: v, prestationId: '' })
+      else showToast(friendlyError(e), 'error')
+      return false
+    } finally {
+      setSaving((n) => n - 1)
+    }
+  }
+
   const commit = (m: Member, d: IsoDate, raw: string, scope: string | null = null) => {
     setEditing(null)
     setEditInit(undefined)
@@ -274,6 +361,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const only = scope ?? filter
     const current = only ? (parts?.get(only) ?? 0) : staffedOn(m.person.id, d)
     if (Math.abs(current - v) < 0.001) return
+    if (isPast(d)) {
+      void commitActual(m, d, v, only || null)
+      return
+    }
     void write(setStaffedCell(projectId, m.person.id, d, v, only || null), (msg) => {
       if (!msg) return
       setLastImputation(new Map(lastImputation).set(`${m.person.id}|${d}`, msg))
@@ -290,6 +381,65 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     for (const d of projectDays) if ((model.remaining.get(`${genericId}|${d}`) ?? 0) > 0) { from = d; break }
     setAssigning({ genericId, personId: first?.person.id ?? '', from, to: sp?.last ?? project.end_date })
     setPeriod(null)
+  }
+
+  // ── Validation du réalisé (SPEC §3.5, §5, 1.6) ──
+  /** Personnes d'une semaine : membres actifs, plus quiconque y a du staffing ou du réalisé. */
+  const weekMembers = (monday: IsoDate) =>
+    members.filter((m) => m.person.active || !!model.weekPeople.get(monday)?.has(m.person.id))
+  const weekStatus = (monday: IsoDate) => {
+    const people = weekMembers(monday)
+    const validated = people.filter((m) => model.weekState.get(`${m.person.id}|${monday}`) === 'validated')
+    return { people, validated, remaining: people.filter((m) => !validated.includes(m)) }
+  }
+  const openMenu = (e: MouseEvent, title: string, items: MenuItem[]) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (items.length) setMenu({ x: e.clientX, y: e.clientY, title, items })
+  }
+  const openWeekMenu = (e: MouseEvent, monday: IsoDate) => {
+    const { people, validated, remaining } = weekStatus(monday)
+    const items: MenuItem[] = []
+    if (remaining.length)
+      items.push({
+        label: remaining.length === people.length ? 'Valider la semaine' : `Valider les ${remaining.length} restantes`,
+        hint: 'Une semaine non saisie est validée telle que proposée par le staffing.',
+        onClick: () =>
+          void run(
+            validateWeek(projectId, monday, remaining.map((m) => m.person.id)),
+            `Semaine du ${fmtShort(monday)} validée pour ${remaining.length} personne${remaining.length > 1 ? 's' : ''}.`,
+          ),
+      })
+    if (validated.length)
+      items.push({
+        label: validated.length === people.length ? 'Rouvrir la semaine' : `Rouvrir les ${validated.length} validées`,
+        onClick: () => void run(reopenWeek(projectId, monday, validated.map((m) => m.person.id)), 'Semaine rouverte.'),
+      })
+    openMenu(e, `Réalisé · semaine du ${fmtShort(monday)}`, items)
+  }
+  const openPersonMenu = (e: MouseEvent, m: Member, d: IsoDate) => {
+    const monday = mondayOf(d)
+    const state = weekStateOf(m.person.id, d)
+    const pid = m.person.id
+    const items: MenuItem[] =
+      state === 'validated'
+        ? [{ label: 'Rouvrir la semaine', onClick: () => void run(reopenWeek(projectId, monday, [pid]), 'Semaine rouverte.') }]
+        : [
+            {
+              label: 'Valider la semaine',
+              onClick: () => void run(validateWeek(projectId, monday, [pid]), `Semaine de ${name(m)} validée.`),
+            },
+            ...(state === 'entered'
+              ? [
+                  {
+                    label: 'Revenir au staffing',
+                    hint: 'Abandonne la saisie de la semaine : le staffing est de nouveau proposé.',
+                    onClick: () => void run(resetWeekToStaffing(projectId, pid, monday), 'Saisie abandonnée : retour au staffing.'),
+                  },
+                ]
+              : []),
+          ]
+    openMenu(e, `${name(m)} · semaine du ${fmtShort(monday)} (${STATE_LABEL[state]})`, items)
   }
 
   // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
@@ -322,9 +472,13 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const m = personById.get(target.split('@')[0])
     return m ? name(m) : '?'
   }
-  const clip = useGridClipboard<StaffedSnapshot>(sel, {
+  const clip = useGridClipboard<Snap>(sel, {
     rows: rowKeys,
-    canPaste: scale === 'day' && !!ref,
+    canPaste: scale === 'day',
+    // Semaine type : côté staffing seulement.
+    repeatable: (dates) => !dates.some(isPast),
+    // Un collage ou un effacement reste d'un seul côté de la frontière (SPEC §4.6).
+    guard: (dates) => (dates.some(isPast) && !dates.every(isPast) ? CROSSING : null),
     valueOf: (row, col) => (scale === 'day' ? dayValue(row, col) : sumOver(col, (d) => dayValue(row, d))),
     parentOf: (row) => {
       const { kind, id, scope } = parseRowKey(row)
@@ -335,24 +489,29 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     },
     targetOf: (row) => {
       const { kind, id, scope } = parseRowKey(row)
-      return kind === 'p' && scale === 'day' && ref ? (scope ? `${id}@${scope}` : id) : null
+      return kind === 'p' && scale === 'day' ? (scope ? `${id}@${scope}` : id) : null
     },
     labelOf: personLabel,
-    paste: (cells, dryRun) => {
+    paste: async (cells, dryRun) => {
       // Par prestation, une ligne vaut pour sa prestation : on colle dans une seule à la fois.
       const scopes = new Set(cells.map((c) => c.target.split('@')[1] ?? ''))
-      if (scopes.size > 1) return Promise.reject(new Error('Collez dans une seule prestation à la fois.'))
+      if (scopes.size > 1) throw new Error('Collez dans une seule prestation à la fois.')
       const scope = [...scopes][0] || null
-      return pasteStaffedCells(
-        projectId,
-        cells.map((c) => ({ personId: c.target.split('@')[0], date: c.date, days: c.days })),
-        scope ?? (filter || null),
-        dryRun,
-      )
+      const past = cells.filter((c) => isPast(c.date)).length
+      if (past > 0 && past < cells.length) throw new Error(CROSSING)
+      const target = cells.map((c) => ({ personId: c.target.split('@')[0], date: c.date, days: c.days }))
+      if (past > 0) {
+        const r = await pasteActualCells(projectId, target, scope ?? (filter || null), dryRun)
+        return { ...r, snapshot: { actual: r.snapshot } }
+      }
+      const r = await pasteStaffedCells(projectId, target, scope ?? (filter || null), dryRun)
+      return { ...r, snapshot: { staffed: r.snapshot } }
     },
-    restore: (snap) => restoreStaffedCells(projectId, snap),
+    restore: (snap) => ('actual' in snap ? restoreActualCells(projectId, snap.actual) : restoreStaffedCells(projectId, snap.staffed)),
     edit: (row, col, initial) => {
-      if (parseRowKey(row).kind !== 'p' || scale !== 'day' || !ref || holidays.has(col)) return
+      const { kind, id } = parseRowKey(row)
+      if (kind !== 'p' || scale !== 'day' || holidays.has(col)) return
+      if (isPast(col) ? weekStateOf(id, col) === 'validated' : !ref) return
       setEditInit(initial)
       setEditing(`${row}|${col}`)
     },
@@ -390,7 +549,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               colSpan={w.days.length}
               onMouseDown={sel.startFree}
               className={`role-week${off ? ' holiday' : ''}${Math.abs(gap) > 0.001 ? ' bad' : ''}`}
-              title={`Semaine du ${fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · staffé ${fmtNum(st)} j`}
+              title={`Semaine du ${fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · ${w.monday < frontier ? 'réalisé (saisi ou proposé)' : 'staffé'} ${fmtNum(st)} j`}
             >
               {plan || st ? <span className="pv">{fmtNum(plan)} j</span> : ''}
               {Math.abs(gap) > 0.001 ? (
@@ -453,11 +612,18 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               const v = staffedOn(m.person.id, d, scope)
               const off = model.timeOff.get(k) ?? 0
               const other = model.elsewhere.get(k) ?? 0
-              const blocked = holidays.has(d) || off >= 1
-              const editable = !!ref && !holidays.has(d)
+              // Réalisé : semaine terminée ; un congé ne bloque pas (on peut avoir travaillé un jour posé).
+              const past = isPast(d)
+              const state = past ? weekStateOf(m.person.id, d) : null
+              const planned = past ? rawStaffedOn(m.person.id, d, scope) : 0
+              const differs = state !== null && state !== 'suggested' && Math.abs(v - planned) > 0.001
+              const blocked = holidays.has(d) || (!past && off >= 1)
+              const editable = !holidays.has(d) && (past ? state !== 'validated' : !!ref)
               const tip = [
-                `${name(m)} · ${fmtShort(d)}`,
+                `${name(m)} · ${fmtShort(d)}${state ? ` · réalisé ${STATE_LABEL[state]}` : ''}`,
                 ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
+                differs ? `Staffé : ${fmtNum(planned)} j` : '',
+                state ? 'Clic droit : valider, rouvrir, revenir au staffing' : '',
                 model.covers.get(k)?.size
                   ? `Remplace : ${[...model.covers.get(k)!].map((g) => resById.get(g)?.label).join(', ')}`
                   : '',
@@ -475,6 +641,9 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 other ? 'elsewhere' : '',
                 v + other > 1 ? 'over' : '',
                 editable && !blocked ? 'editable' : '',
+                state ? `actual ${state}` : '',
+                differs ? 'differs' : '',
+                d === frontier ? 'frontier' : '',
               ]
                 .filter(Boolean)
                 .join(' ')
@@ -519,6 +688,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                   title={tip}
                   {...cellEvents(rowKey, d)}
                   onDoubleClick={() => editable && !blocked && setEditing(`${rowKey}|${d}`)}
+                  onContextMenu={past && !holidays.has(d) ? (e) => openPersonMenu(e, m, d) : undefined}
                 >
                   {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
                 </td>
@@ -593,6 +763,70 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   }
   const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
   const colCount = scale === 'day' ? days.length : (buckets?.periods.length ?? 0)
+  const showsPast = scale === 'day' && days.some(isPast)
+
+  /** Ligne d'état du réalisé : une case par semaine terminée, avec son menu de validation. */
+  const actualRow = () => (
+    <tr className="actual-row">
+      <th className="sticky" title="Réalisé des semaines terminées : saisi et validé par le chef de projet">
+        <span className="role-head">
+          <strong>Réalisé</strong>
+          <span className="muted">semaines terminées</span>
+        </span>
+      </th>
+      {weeksOf(days).map((w) => {
+        if (w.monday >= frontier)
+          return (
+            <td key={w.monday} colSpan={w.days.length} className="actual-week future" onMouseDown={sel.startFree}>
+              {w.monday === frontier && <span className="muted">Staffing →</span>}
+            </td>
+          )
+        const { people, validated } = weekStatus(w.monday)
+        const done = people.length > 0 && validated.length === people.length
+        return (
+          <td key={w.monday} colSpan={w.days.length} className={`actual-week${done ? ' done' : ''}`}>
+            <button
+              type="button"
+              className={`chip ${done ? 'ok' : 'warn'}`}
+              title="Valider ou rouvrir la semaine"
+              onClick={(e) => openWeekMenu(e, w.monday)}
+            >
+              {done ? '✓ validée' : `${validated.length} / ${people.length} validées ▾`}
+            </button>
+          </td>
+        )
+      })}
+    </tr>
+  )
+
+  /** « + Personne » sous une prestation : réalisé hors staffing (regroupement par prestation). */
+  const addPersonRow = (prestaId: string, listed: Member[]) => {
+    const others = members.filter((m) => !listed.includes(m))
+    if (!showsPast || others.length === 0) return null
+    return (
+      <tr className="res-row add-row">
+        <th className="sticky">
+          <select
+            className="field boxed small"
+            value=""
+            aria-label="Ajouter une personne pour du réalisé hors staffing"
+            onChange={(e) =>
+              e.target.value &&
+              setExtraPeople((x) => new Map(x).set(prestaId, new Set(x.get(prestaId)).add(e.target.value)))
+            }
+          >
+            <option value="">+ Personne (réalisé hors staffing)</option>
+            {others.map((m) => (
+              <option key={m.person.id} value={m.person.id}>
+                {name(m)}
+              </option>
+            ))}
+          </select>
+        </th>
+        <td colSpan={colCount} />
+      </tr>
+    )
+  }
 
   return (
     <div className="stack">
@@ -623,11 +857,72 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           )}
         </span>
         <span className="actions">
+          <button type="button" className="btn small" onClick={() => setCostsOpen(true)} title="Coûts hors équipe réels, en regard du budget">
+            Coûts hors équipe
+          </button>
           <span className={`chip ${saving ? 'warn' : 'ok'}`} title="Le staffing n'est pas versionné : chaque modification est enregistrée aussitôt.">
             {saving ? 'Enregistrement…' : '✓ Enregistré'}
           </span>
         </span>
       </div>
+
+      {costsOpen && <ExtraCostsModal projectId={projectId} prestations={prestations} onClose={() => setCostsOpen(false)} />}
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {askPresta && (
+        <Modal
+          title="Réalisé hors staffing"
+          width={460}
+          onClose={() => setAskPresta(null)}
+          footer={
+            <>
+              <button type="button" className="btn ghost" onClick={() => setAskPresta(null)}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={!askPresta.prestationId}
+                onClick={async () => {
+                  const a = askPresta
+                  setAskPresta(null)
+                  await commitActual(a.member, a.date, a.days, a.prestationId)
+                }}
+              >
+                Enregistrer
+              </button>
+            </>
+          }
+        >
+          <div className="modal-form">
+            <p>
+              {name(askPresta.member)} n’était pas staffé·e la semaine du {fmtShort(mondayOf(askPresta.date))} : sur quelle prestation
+              imputer {fmtNum(askPresta.days)} j le {fmtShort(askPresta.date)} ?
+            </p>
+            <label>
+              Prestation
+              <select
+                className="field boxed"
+                autoFocus
+                value={askPresta.prestationId}
+                onChange={(e) => setAskPresta({ ...askPresta, prestationId: e.target.value })}
+              >
+                <option value="">Choisir…</option>
+                {phases.map((ph) => (
+                  <optgroup key={ph.id} label={ph.name}>
+                    {prestations
+                      .filter((p) => p.phase_id === ph.id && inRef.has(p.id))
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+          </div>
+        </Modal>
+      )}
 
       {!ref && (
         <div className="notice warn">
@@ -749,6 +1044,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
             </thead>
           )}
           <tbody>
+            {showsPast && actualRow()}
             {grouping === 'role' && roles.map(({ role }) => {
               const allPeople = members.filter((m) => m.role_id === role.id)
               const folded = collapsed.has(role.id)
@@ -877,7 +1173,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       grp.generics.map((g) =>
                         renderGeneric(g, id, members.some((m) => m.role_id === g.role_id && m.person.active)),
                       )}
-                    {!folded && grp.people.length === 0 && grp.generics.length === 0 && (
+                    {!folded && addPersonRow(id, grp.people)}
+                    {!folded && grp.people.length === 0 && grp.generics.length === 0 && !showsPast && (
                       <tr className="res-row">
                         <th className="sticky muted">Personne sur cette prestation</th>
                         <td colSpan={colCount} className="muted" />
@@ -912,6 +1209,19 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         <span>
           <i className="sw elsewhere" /> chargé sur un autre projet
         </span>
+        {showsPast && (
+          <>
+            <span>
+              <i className="sw actual-suggested" /> réalisé proposé (staffing)
+            </span>
+            <span>
+              <i className="sw actual-differs" /> réalisé ≠ staffé
+            </span>
+            <span>
+              <i className="sw actual-validated" /> semaine validée
+            </span>
+          </>
+        )}
         {scale === 'day' ? (
           <span className="muted legend-help">
             Saisie
@@ -923,6 +1233,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 'Double-clic, Entrée ou un chiffre pour saisir (0,25 → 1).',
                 'Retour arrière retire 0,25 j ; Suppr remet à 0.',
                 'Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.',
+                'Semaines terminées : on saisit le réalisé, pré-rempli par le staffing ; clic droit pour valider la semaine, la rouvrir ou revenir au staffing.',
+                'Un collage ou un effacement ne peut pas chevaucher le réalisé et le staffing.',
               ]}
             />
           </span>
@@ -1157,6 +1469,38 @@ function PhaseStatus({
         ))
       }
     />
+  )
+}
+
+/** Menu contextuel (validation du réalisé) : se ferme au clic dehors ou par Échap. */
+function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }) {
+  return (
+    <div className="ctx-backdrop" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())}>
+      <div
+        className="ctx-menu"
+        role="menu"
+        style={{ left: Math.min(menu.x, window.innerWidth - 280), top: Math.min(menu.y, window.innerHeight - 160) }}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.key === 'Escape' && onClose()}
+      >
+        <div className="ctx-title">{menu.title}</div>
+        {menu.items.map((it, i) => (
+          <button
+            key={it.label}
+            type="button"
+            role="menuitem"
+            autoFocus={i === 0}
+            title={it.hint}
+            onClick={() => {
+              onClose()
+              it.onClick()
+            }}
+          >
+            {it.label}
+          </button>
+        ))}
+      </div>
+    </div>
   )
 }
 
