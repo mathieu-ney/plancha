@@ -18,7 +18,8 @@ import type {
 } from './types'
 
 const PROJECT_COLS = `id, name, start_date::text as start_date, end_date::text as end_date,
-  margin_threshold::float8 as margin_threshold, leave_rate::float8 as leave_rate`
+  margin_threshold::float8 as margin_threshold, leave_rate::float8 as leave_rate,
+  actual_checked_until::text as actual_checked_until`
 
 // ───────────── Projets ─────────────
 
@@ -63,6 +64,11 @@ export function updateProject(
      where id = $1`,
     [id, patch.name?.trim() ?? null, patch.start_date ?? null, patch.end_date ?? null, patch.margin_threshold ?? null, patch.leave_rate ?? null],
   )
+}
+
+/** Réalisé vérifié jusqu'au (SPEC 1.7) : repère indicatif ; null l'efface. */
+export function setActualCheckedUntil(id: string, date: IsoDate | null): Promise<void> {
+  return write(`update project set actual_checked_until = $2 where id = $1`, [id, date])
 }
 
 export function deleteProject(id: string): Promise<void> {

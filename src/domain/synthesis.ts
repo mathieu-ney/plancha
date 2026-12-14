@@ -6,6 +6,7 @@
 import { addDays, diffDays, isWeekend, mondayOf, type IsoDate } from './dates'
 import { lineKey, type VersionContent } from './planTable'
 import { cjmAt, type CjmEntry } from './valuation'
+import { uncheckedWeeks } from './actuals'
 
 export type SynthesisInput = {
   today: IsoDate
@@ -23,10 +24,10 @@ export type SynthesisInput = {
   planned: { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }[]
   staffed: { prestation_id: string; person_id: string; generic_resource_id: string | null; date: IsoDate; days: number }[]
   actual: { prestation_id: string; person_id: string; date: IsoDate; days: number }[]
-  /** Semaines validées : `${personne}|${lundi}`. */
-  validated: Set<string>
-  /** Semaines saisies mais non validées : `${personne}|${lundi}`. */
+  /** Semaines saisies (le réalisé y fait foi) : `${personne}|${lundi}`. */
   entered: Set<string>
+  /** Réalisé vérifié jusqu'au (SPEC 1.7) : indicatif, sans effet sur les calculs. */
+  checkedUntil: IsoDate | null
   /** Rôle de chaque membre du projet. */
   memberRole: Map<string, string>
   memberName: Map<string, string>
@@ -53,7 +54,7 @@ export type RoleLine = Days & {
 
 export type Money = {
   budget: number
-  /** Consommé : réalisé validé valorisé + coûts hors équipe réels. */
+  /** Consommé : réalisé des semaines terminées valorisé + coûts hors équipe réels. */
   consumed: number
   /** Attendu à date. */
   expected: number
@@ -89,10 +90,11 @@ export type ProjectSynthesis = {
     expected: number
     gap: number
     main: PrestationSynthesis | null
-    /** L'attendu court jusqu'à la fin de la dernière semaine terminée (le réalisé se valide par semaine). */
+    /** L'attendu court jusqu'à la fin de la dernière semaine terminée (le réalisé se saisit par semaine). */
     cutoff: IsoDate
-    /** Semaines terminées dont le réalisé n'est pas validé (consommé incomplet). */
-    unvalidatedWeeks: number
+    /** Réalisé vérifié jusqu'au, et semaines terminées non vérifiées (indicatif, SPEC 1.7). */
+    checkedUntil: IsoDate | null
+    uncheckedWeeks: number
   }
   whereGoing: { verdict: Verdict; rate: number | null; margin: number; planRate: number | null; threshold: number }
   toFix: {
@@ -200,7 +202,7 @@ export function buildProjectSynthesis(input: SynthesisInput): ProjectSynthesis {
     if (!a.lastPlanned || pl.date > a.lastPlanned) a.lastPlanned = pl.date
     if (pl.date <= cutoff) a.expectedTeam += pl.days * cjm(genericRole.get(pl.generic_resource_id), pl.date)
   }
-  // Prévu = staffing + reste à pourvoir. Coût à venir : staffing des jours non encore validés + reste à pourvoir à venir.
+  // Prévu = staffing + reste à pourvoir. Coût à venir : staffing de la semaine en cours et des suivantes + reste à pourvoir.
   for (const s of input.staffed) {
     const r = input.memberRole.get(s.person_id)
     const a = get(s.prestation_id)
@@ -210,9 +212,8 @@ export function buildProjectSynthesis(input: SynthesisInput): ProjectSynthesis {
       rl.prevu += s.days
       span(rl, s.date)
     }
-    // Reste à faire : staffing pas encore consommé (à venir, ou semaine non validée).
-    const validatedWeek = input.validated.has(`${s.person_id}|${mondayOf(s.date)}`)
-    if (s.date >= today || !validatedWeek) {
+    // Reste à faire : staffing pas encore consommé (semaine en cours et suivantes).
+    if (s.date > cutoff) {
       a.days.raf += s.days
       if (r) role(a, r).raf += s.days
       a.futureCost += s.days * cjm(r, s.date)
@@ -233,15 +234,17 @@ export function buildProjectSynthesis(input: SynthesisInput): ProjectSynthesis {
     a.days.raf += rm.days
     a.futureCost += rm.days * cjm(r, rm.date)
   }
-  // Réalisé : semaines validées.
-  for (const ac of input.actual) {
-    if (!input.validated.has(`${ac.person_id}|${mondayOf(ac.date)}`)) continue
-    const r = input.memberRole.get(ac.person_id)
-    const a = get(ac.prestation_id)
-    a.days.actual += ac.days
-    if (r) role(a, r).actual += ac.days
-    a.consumedTeam += ac.days * cjm(r, ac.date)
+  // Réalisé (SPEC 1.7) : semaines terminées ; la saisie si la semaine est saisie, sinon le staffing.
+  const consume = (personId: string, prestationId: string, date: IsoDate, days: number) => {
+    const r = input.memberRole.get(personId)
+    const a = get(prestationId)
+    a.days.actual += days
+    if (r) role(a, r).actual += days
+    a.consumedTeam += days * cjm(r, date)
   }
+  const entered = (personId: string, d: IsoDate) => input.entered.has(`${personId}|${mondayOf(d)}`)
+  for (const ac of input.actual) if (ac.date <= cutoff && entered(ac.person_id, ac.date)) consume(ac.person_id, ac.prestation_id, ac.date, ac.days)
+  for (const s of input.staffed) if (s.date <= cutoff && !entered(s.person_id, s.date)) consume(s.person_id, s.prestation_id, s.date, s.days)
 
   // Coûts hors équipe : réels (consommé), budgétés au prorata du temps (attendu), non engagés (coût final).
   const extraActualBy = new Map<string, number>()
@@ -359,11 +362,10 @@ export function buildProjectSynthesis(input: SynthesisInput): ProjectSynthesis {
       gap,
       main,
       cutoff,
-      unvalidatedWeeks: new Set(
-        input.staffed
-          .filter((x) => x.date <= cutoff && !input.validated.has(`${x.person_id}|${mondayOf(x.date)}`))
-          .map((x) => mondayOf(x.date)),
-      ).size,
+      checkedUntil: input.checkedUntil,
+      uncheckedWeeks: input.phases.length
+        ? uncheckedWeeks(input.phases.reduce((m, p) => (p.start_date < m ? p.start_date : m), input.phases[0].start_date), today, input.checkedUntil).length
+        : 0,
     },
     whereGoing,
     toFix: { staffedFuture, toStaffFuture, nextArrival },
@@ -398,7 +400,6 @@ export type Alert =
       max: number
       byProject: { project: string; days: number }[]
     }
-  | { kind: 'unvalidated'; level: 'low'; week: IsoDate; people: string[] }
 
 /** Regroupe des dates triées en périodes de jours ouvrés consécutifs. */
 export function groupPeriods(dates: IsoDate[], holidays: Set<IsoDate>): IsoDate[][] {
@@ -568,27 +569,6 @@ export function buildAlerts(input: SynthesisInput, projectName: string): Alert[]
     })
   }
 
-  // Réalisé non validé : semaines terminées (avant la semaine en cours, SPEC §3.5) avec du staffing ou une saisie non validée.
-  const weeks = new Map<IsoDate, Set<string>>()
-  for (const s of input.staffed) {
-    const w = mondayOf(s.date)
-    if (w >= mondayOf(today)) continue
-    if (input.validated.has(`${s.person_id}|${w}`)) continue
-    weeks.set(w, (weeks.get(w) ?? new Set()).add(s.person_id))
-  }
-  for (const k of input.entered) {
-    const [person, w] = k.split('|')
-    if (w >= mondayOf(today)) continue
-    weeks.set(w, (weeks.get(w) ?? new Set()).add(person))
-  }
-  for (const [week, people] of [...weeks].sort(([a], [b]) => a.localeCompare(b))) {
-    alerts.push({
-      kind: 'unvalidated',
-      level: 'low',
-      week,
-      people: [...people].map((p) => input.memberName.get(p) ?? '?').sort(),
-    })
-  }
   return alerts
 }
 

@@ -36,9 +36,10 @@ export type StaffingData = {
   timeOff: { person_id: string; date: IsoDate; days: number }[]
   /** Charge staffée des membres sur leurs autres projets, par jour. */
   elsewhere: { person_id: string; date: IsoDate; days: number }[]
-  /** Réalisé saisi (semaines saisies ou validées) et état des semaines (SPEC §3.5, 1.6). */
+  /** Réalisé saisi (semaines saisies) et état des semaines (SPEC §3.5, 1.6). */
   actual: { person_id: string; prestation_id: string; date: IsoDate; days: number }[]
-  weeks: { person_id: string; week_start: IsoDate; validated: boolean }[]
+  /** Semaines saisies (le réalisé y fait foi). */
+  weeks: { person_id: string; week_start: IsoDate }[]
 }
 
 type Query = <T>(sql: string, params?: unknown[]) => Promise<T[]>
@@ -98,7 +99,7 @@ async function loadData(q: Query, projectId: string): Promise<StaffingData & { p
       [projectId],
     ),
     q<StaffingData['weeks'][number]>(
-      `select person_id, week_start::text as week_start, validated_at is not null as validated from actual_week where project_id = $1`,
+      `select person_id, week_start::text as week_start from actual_week where project_id = $1`,
       [projectId],
     ),
   ])
@@ -723,11 +724,6 @@ export async function pasteStaffedCells(
        where s.project_id = $1`,
       [projectId, keys.map((k) => k.personId), keys.map((k) => k.date)],
     )
-    const { rows: validated } = await tx.query<{ person_id: string; week_start: IsoDate }>(
-      `select person_id, week_start::text as week_start from actual_week where project_id = $1 and validated_at is not null`,
-      [projectId],
-    )
-    const locked = new Set(validated.map((v) => `${v.person_id}|${v.week_start}`))
     const { rows: people } = await tx.query<{ id: string; first_name: string }>(
       `select id, first_name from person where id = any($1::uuid[])`,
       [[...new Set(keys.map((k) => k.personId))]],
@@ -741,10 +737,6 @@ export async function pasteStaffedCells(
       const target = Q(c.days)
       if (c.date < staffingFrontier()) {
         missing.push({ date: c.date, q: c.days, why: 'semaine terminée', who: name })
-        continue
-      }
-      if (locked.has(`${c.personId}|${mondayOf(c.date)}`)) {
-        missing.push({ date: c.date, q: c.days, why: 'semaine validée', who: name })
         continue
       }
       if (m.holidays.has(c.date)) {

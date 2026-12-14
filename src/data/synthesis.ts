@@ -70,8 +70,8 @@ export async function getSynthesis(projectId: string): Promise<SynthesisData> {
       `select prestation_id, person_id, date::text as date, days::float8 as days from actual_load where project_id = $1`,
       [projectId],
     ),
-    select<{ person_id: string; week_start: IsoDate; validated: boolean }>(
-      `select person_id, week_start::text as week_start, validated_at is not null as validated from actual_week where project_id = $1`,
+    select<{ person_id: string; week_start: IsoDate }>(
+      `select person_id, week_start::text as week_start from actual_week where project_id = $1`,
       [projectId],
     ),
     select<{ extra_cost_id: string; date: IsoDate; amount: number }>(
@@ -103,8 +103,8 @@ export async function getSynthesis(projectId: string): Promise<SynthesisData> {
     planned: staffing.planned,
     staffed: staffing.staffed,
     actual,
-    validated: new Set(weeks.filter((w) => w.validated).map((w) => `${w.person_id}|${w.week_start}`)),
-    entered: new Set(weeks.filter((w) => !w.validated).map((w) => `${w.person_id}|${w.week_start}`)),
+    entered: new Set(weeks.map((w) => `${w.person_id}|${w.week_start}`)),
+    checkedUntil: project.actual_checked_until,
     memberRole: new Map(settings.members.map((m) => [m.person.id, m.role_id])),
     memberName: new Map(Object.entries(labels.people)),
     extraActual,

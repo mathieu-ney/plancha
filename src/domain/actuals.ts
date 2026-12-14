@@ -2,10 +2,10 @@
  * Réalisé (SPEC §3.5, décisions 5 et 6) : semaine d'une personne, pré-remplie
  * depuis le staffing tant qu'elle n'est pas saisie ; saisie dans le calendrier du Staffing (1.6).
  */
-import type { IsoDate } from './dates'
+import { addDays, mondayOf, type IsoDate } from './dates'
 
-/** suggested : rien de saisi, le staffing est proposé ; entered : saisie en cours ; validated : validée. */
-export type WeekState = 'suggested' | 'entered' | 'validated'
+/** suggested : rien de saisi, le staffing compte comme réalisé ; entered : la saisie fait foi (SPEC 1.7). */
+export type WeekState = 'suggested' | 'entered'
 
 /**
  * Frontière staffing / réalisé (SPEC §3.5, 1.6) : le réalisé se saisit sur les
@@ -39,4 +39,18 @@ export function imputeActual(parts: Map<string, number>, target: number, fallbac
     delta += take
   }
   return next
+}
+
+/**
+ * Semaines terminées non vérifiées (SPEC 1.7) : lundis des semaines du projet,
+ * avant la semaine en cours, dont le vendredi est après la date « réalisé
+ * vérifié jusqu'au » (toutes, sans date). Indicatif : aucun effet sur les calculs.
+ */
+export function uncheckedWeeks(projectStart: IsoDate, today: IsoDate, checkedUntil: IsoDate | null): IsoDate[] {
+  const out: IsoDate[] = []
+  const frontier = mondayOf(today)
+  for (let w = mondayOf(projectStart); w < frontier; w = addDays(w, 7)) {
+    if (!checkedUntil || addDays(w, 4) > checkedUntil) out.push(w)
+  }
+  return out
 }

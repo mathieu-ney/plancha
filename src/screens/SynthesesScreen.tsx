@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react'
 import { getSynthesis, moveLeaveLoad, previewLeaveMove, type SynthesisData } from '../data'
-import { fmtShort, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { fmtShort, todayIso, type IsoDate } from '../domain/dates'
 import type { Alert, Days, Money, PrestationSynthesis, Verdict } from '../domain/synthesis'
 import { act, fmtEur, showToast } from '../ui/actions'
 import { fmtNum } from '../ui/calendarUtils'
@@ -107,12 +107,18 @@ function ProjectView({ projectId, data, high, low }: { projectId: string; data: 
               Coût final prévu<b>{fmtK(money.finalCost)}</b>
             </span>
           </div>
-          {whereNow.unvalidatedWeeks > 0 && (
-            <p className="kpi-note warn-text">
-              {whereNow.unvalidatedWeeks} semaine{whereNow.unvalidatedWeeks > 1 ? 's' : ''} terminée{whereNow.unvalidatedWeeks > 1 ? 's' : ''} non
-              validée{whereNow.unvalidatedWeeks > 1 ? 's' : ''} : consommé incomplet (<a href={`#/p/${projectId}/staffing`}>Staffing</a>).
-            </p>
-          )}
+          {/* Réalisé vérifié jusqu'au (SPEC 1.7) : pour information, sans effet sur les indicateurs. */}
+          <p className="kpi-note muted">
+            {whereNow.checkedUntil ? `Réalisé vérifié jusqu’au ${fmtShort(whereNow.checkedUntil)}` : 'Réalisé non vérifié'}
+            {whereNow.uncheckedWeeks > 0 && (
+              <>
+                {' · '}
+                <a href={`#/p/${projectId}/staffing${whereNow.checkedUntil ? `/${whereNow.checkedUntil}` : ''}`}>
+                  {whereNow.uncheckedWeeks} semaine{whereNow.uncheckedWeeks > 1 ? 's' : ''} non vérifiée{whereNow.uncheckedWeeks > 1 ? 's' : ''}
+                </a>
+              </>
+            )}
+          </p>
           {whereNow.main && Math.abs(whereNow.main.money.consumed - whereNow.main.money.expected) >= 1 && (
             <p className="kpi-note muted">
               Principal écart : {whereNow.main.label} ({whereNow.main.money.consumed > whereNow.main.money.expected ? '+' : ''}
@@ -562,7 +568,6 @@ const GROUPS: { kind: Alert['kind']; title: string; hint: string }[] = [
   { kind: 'soon', title: 'Postes à pourvoir bientôt', hint: 'Une ressource générique arrive prochainement sans personne nommée' },
   { kind: 'outside', title: 'Hors phase', hint: 'Du staffing avant ou après les dates de la phase de la prestation' },
   { kind: 'overload', title: 'Surcharge', hint: 'Plus d’1 j par jour, tous projets confondus' },
-  { kind: 'unvalidated', title: 'Réalisé non validé', hint: 'Semaines terminées dont le réalisé reste à valider' },
 ]
 
 function AlertsView({ projectId, data }: { projectId: string; data: SynthesisData }) {
@@ -727,20 +732,6 @@ function AlertItem({ projectId, data, a }: { projectId: string; data: SynthesisD
           <span className="dlt up">jusqu’à {fmtNum(a.max)} j/jour</span>
           <span className="muted why">Sur ces jours : {a.byProject.map((p) => `${p.project} ${fmtNum(p.days)} j`).join(' · ')}</span>
           <a href={staffingAt(a.from)} className="go">
-            Staffing →
-          </a>
-        </li>
-      )
-    case 'unvalidated':
-      return (
-        <li>
-          <Level a={a} />
-          <a href={`#/p/${projectId}/staffing/${mondayOf(a.week)}`} className="what">
-            <strong>Semaine du {fmtShort(a.week)}</strong>
-            <small>{a.people.length} personne{a.people.length > 1 ? 's' : ''}</small>
-          </a>
-          <span className="muted why">{a.people.join(', ')}</span>
-          <a href={`#/p/${projectId}/staffing/${mondayOf(a.week)}`} className="go">
             Staffing →
           </a>
         </li>

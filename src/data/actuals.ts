@@ -1,12 +1,12 @@
 /**
- * Réalisé (SPEC §3.5, décisions 5, 6, 6 bis) : saisie et validation
- * hebdomadaires par le chef de projet, pré-remplies depuis le staffing ;
+ * Réalisé (SPEC §3.5, décisions 5, 6, 6 bis) : saisie
+ * par le chef de projet, pré-remplie depuis le staffing ;
  * coûts hors équipe réels.
  *
  * Une semaine d'une personne est « suggérée » (aucune ligne actual_week : le
- * staffing est proposé), « saisie » (ligne sans date de validation : actual_load
- * fait foi, zéros compris) ou « validée ». Seules les semaines validées
- * comptent dans le consommé.
+ * staffing compte comme réalisé) ou « saisie » (ligne actual_week : actual_load
+ * fait foi, zéros compris). Plus de validation (SPEC 1.7) : toute semaine
+ * terminée compte dans le consommé ; actual_week.validated_at n'est plus lu.
  */
 import type { Transaction } from '@electric-sql/pglite'
 import { imputeActual, isActualDay, type WeekState } from '../domain/actuals'
@@ -31,12 +31,11 @@ async function referenceOf(projectId: string): Promise<PlanVersion | null> {
 // ───────────── Écritures ─────────────
 
 async function weekState(tx: Transaction, projectId: string, personId: string, monday: IsoDate): Promise<WeekState> {
-  const { rows } = await tx.query<{ validated: boolean }>(
-    `select validated_at is not null as validated from actual_week
-     where project_id = $1 and person_id = $2 and week_start = $3`,
+  const { rows } = await tx.query(
+    `select 1 from actual_week where project_id = $1 and person_id = $2 and week_start = $3`,
     [projectId, personId, monday],
   )
-  return rows[0] ? (rows[0].validated ? 'validated' : 'entered') : 'suggested'
+  return rows.length ? 'entered' : 'suggested'
 }
 
 /** Passe une semaine suggérée en saisie : le staffing de la semaine est recopié comme réalisé. */
@@ -85,7 +84,7 @@ const fmtQa = (q: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDig
 
 /**
  * Écrit du réalisé jour par jour (écrasement, zéros compris). Seules les
- * semaines terminées sont modifiables ; un férié ou une semaine validée ne
+ * semaines terminées sont modifiables ; un férié ne
  * reçoit rien ; un congé ne bloque pas. `scope` : prestation imposée (calendrier
  * regroupé par prestation) ; sinon imputation `imputeActual`. Une semaine
  * proposée passe à l'état « saisie » dès qu'une valeur y change.
@@ -134,11 +133,6 @@ async function applyActual(
         [projectId, c.personId, monday, friday(monday)],
       )
       weeks.set(wk, { personId: c.personId, monday, state, rows })
-    }
-    const week = weeks.get(wk)!
-    if (week.state === 'validated') {
-      missing.push({ date: c.date, q: c.days, why: 'semaine validée', who: name })
-      continue
     }
     // Parts du jour telles qu'affichées : la proposition du staffing tant que la semaine n'est pas saisie.
     const source = (await weekState(tx, projectId, c.personId, monday)) === 'suggested' ? 'staffed_load' : 'actual_load'
@@ -258,39 +252,16 @@ export function restoreActualCells(projectId: string, snap: ActualSnapshot): Pro
         )
       }
       await tx.query(
-        `insert into actual_week (project_id, person_id, week_start, validated_at) values ($1, $2, $3, ${w.state === 'validated' ? 'now()' : 'null'})`,
+        `insert into actual_week (project_id, person_id, week_start, validated_at) values ($1, $2, $3, null)`,
         [projectId, w.personId, w.monday],
       )
     }
   })
 }
 
-/** Valide la semaine de ces personnes (une semaine non saisie est validée telle que proposée par le staffing). */
-export function validateWeek(projectId: string, monday: IsoDate, personIds: string[]): Promise<void> {
-  return writeTx(async (tx) => {
-    for (const p of personIds) {
-      await materialize(tx, projectId, p, monday)
-      await tx.query(
-        `update actual_week set validated_at = now()
-         where project_id = $1 and person_id = $2 and week_start = $3 and validated_at is null`,
-        [projectId, p, monday],
-      )
-    }
-  })
-}
-
-/** Rouvre la semaine validée de ces personnes : la saisie redevient modifiable et ne compte plus dans le consommé. */
-export function reopenWeek(projectId: string, monday: IsoDate, personIds: string[]): Promise<void> {
-  return write(
-    `update actual_week set validated_at = null where project_id = $1 and week_start = $2 and person_id = any($3::uuid[])`,
-    [projectId, monday, personIds],
-  )
-}
-
-/** Abandonne la saisie d'une semaine non validée : elle reprend la proposition du staffing. */
+/** Abandonne la saisie d'une semaine : elle reprend la proposition du staffing. */
 export function resetWeekToStaffing(projectId: string, personId: string, monday: IsoDate): Promise<void> {
   return writeTx(async (tx) => {
-    if ((await weekState(tx, projectId, personId, monday)) === 'validated') throw new Error('Semaine validée : rouvrez-la d’abord.')
     await tx.query(`delete from actual_load where project_id = $1 and person_id = $2 and date between $3 and $4`, [
       projectId,
       personId,
@@ -366,9 +337,9 @@ export function deleteExtraCostActual(id: string): Promise<void> {
 // ───────────── Démo ─────────────
 
 /**
- * Données de démo : réalisé validé sur la première partie du projet principal
+ * Données de démo : réalisé saisi sur la première partie du projet principal
  * (jusqu'à la semaine du 23/11), quelques écarts au staffing, la semaine du
- * 30/11 en cours de saisie pour Claire et non validée pour les autres. Usage local.
+ * 30/11 en cours de saisie pour Claire ; réalisé vérifié jusqu'au 27/11. Usage local.
  */
 export async function actualsDemo(): Promise<void> {
   await writeTx(async (tx) => {
@@ -386,11 +357,12 @@ export async function actualsDemo(): Promise<void> {
     )
     await tx.query(
       `insert into actual_week (project_id, person_id, week_start, validated_at)
-       select $1, m.person_id, w::date, w + interval '4 days 18 hours'
+       select $1, m.person_id, w::date, null
        from member m cross join generate_series($2::date, '2026-11-23'::date, interval '7 days') w
        where m.project_id = $1`,
       [p.id, mondayOf(p.s)],
     )
+    await tx.query(`update project set actual_checked_until = $2 where id = $1`, [p.id, until])
     // Écarts au staffing : Hugo absent un vendredi, Julien en renfort sur le Lot 1.
     await tx.query(
       `delete from actual_load a using person pe

@@ -51,7 +51,7 @@ export async function resetWithDemoData(): Promise<void> {
   await staffDemo()
   // Congé saisi après le staffing : alerte « Charge sur un congé ».
   await lateLeaveDemo()
-  // Réalisé de démo : semaines validées jusqu’au 27/11, issues du staffing avec quelques écarts.
+  // Réalisé de démo : semaines saisies et vérifiées jusqu’au 27/11, issues du staffing avec quelques écarts.
   await actualsDemo()
   notifyChange()
 }

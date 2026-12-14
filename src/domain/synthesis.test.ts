@@ -19,8 +19,8 @@ const base = (over: Partial<SynthesisInput> = {}): SynthesisInput => ({
   })),
   staffed: [],
   actual: [],
-  validated: new Set(),
   entered: new Set(),
+  checkedUntil: null,
   memberRole: new Map([['hugo', 'dev']]),
   memberName: new Map([['hugo', 'Hugo']]),
   extraActual: [],
@@ -34,12 +34,12 @@ const staffedHugo = (dates: string[]) =>
   dates.map((d) => ({ prestation_id: 'p1', person_id: 'hugo', generic_resource_id: 'g1', date: `2026-03-${d}`, days: 1 }))
 
 describe('Vue Projet', () => {
-  it('prévu = staffing + reste à pourvoir ; consommé = réalisé validé', () => {
+  it('prévu = staffing + reste à pourvoir ; consommé = réalisé saisi', () => {
     const s = buildProjectSynthesis(
       base({
         staffed: staffedHugo(['02', '03', '04', '05', '06']),
         actual: ['02', '03', '04', '05', '06'].map((d) => ({ prestation_id: 'p1', person_id: 'hugo', date: `2026-03-${d}`, days: 1 })),
-        validated: new Set(['hugo|2026-03-02']),
+        entered: new Set(['hugo|2026-03-02']),
       }),
     )
     const p = s.phases[0].prestations[0]
@@ -56,16 +56,42 @@ describe('Vue Projet', () => {
     expect(p.roles[0]).toMatchObject({ roleId: 'dev', toStaff: 5, arrival: '2026-03-02', departure: '2026-03-13' })
   })
 
-  it('une semaine non validée reste au coût staffé, pas au consommé', () => {
+  it('une semaine terminée non saisie compte son staffing comme réalisé (1.7)', () => {
+    const s = buildProjectSynthesis(base({ staffed: staffedHugo(['02', '03']) }))
+    const p = s.phases[0].prestations[0]
+    expect(p.days.actual).toBe(2)
+    expect(p.days.raf).toBe(8)
+    expect(p.money.consumed).toBe(1000)
+    expect(p.money.finalCost).toBe(5000)
+  })
+
+  it('une semaine saisie : seule la saisie compte, pas son staffing', () => {
     const s = buildProjectSynthesis(
       base({
         staffed: staffedHugo(['02', '03']),
         actual: [{ prestation_id: 'p1', person_id: 'hugo', date: '2026-03-02', days: 1 }],
+        entered: new Set(['hugo|2026-03-02']),
       }),
     )
     const p = s.phases[0].prestations[0]
-    expect(p.money.consumed).toBe(0)
-    expect(p.money.finalCost).toBe(5000)
+    expect(p.days.actual).toBe(1)
+    expect(p.money.consumed).toBe(500)
+  })
+
+  it('la semaine en cours reste du staffing, pas du réalisé', () => {
+    const s = buildProjectSynthesis(base({ staffed: staffedHugo(['09', '10']) }))
+    const p = s.phases[0].prestations[0]
+    expect(p.days.actual).toBe(0)
+    expect(p.days.raf).toBe(10)
+  })
+
+  it('réalisé vérifié jusqu’au : indicatif, sans effet sur le consommé', () => {
+    const avant = buildProjectSynthesis(base({ staffed: staffedHugo(['02']) }))
+    const apres = buildProjectSynthesis(base({ staffed: staffedHugo(['02']), checkedUntil: '2026-03-06' }))
+    expect(avant.whereNow.uncheckedWeeks).toBe(1)
+    expect(apres.whereNow.uncheckedWeeks).toBe(0)
+    expect(apres.whereNow.checkedUntil).toBe('2026-03-06')
+    expect(apres.total.money.consumed).toBe(avant.total.money.consumed)
   })
 
   it('reste à pourvoir = plan − staffing qui couvre la ressource générique', () => {
@@ -97,7 +123,7 @@ describe('Alertes', () => {
     expect(a.find((x) => x.kind === 'overload')).toMatchObject({ from: '2026-03-11', days: 1, max: 1.5 })
   })
 
-  it('hors phase et réalisé non validé', () => {
+  it('hors phase ; plus d’alerte de réalisé non validé (1.7)', () => {
     const a = buildAlerts(
       base({
         today: '2026-03-18',
@@ -109,7 +135,7 @@ describe('Alertes', () => {
       'Projet',
     )
     expect(a.find((x) => x.kind === 'outside')).toMatchObject({ after: 1, from: '2026-03-23' })
-    expect(a.find((x) => x.kind === 'unvalidated')).toMatchObject({ week: '2026-03-09', people: ['Hugo'] })
+    expect(a.some((x) => (x.kind as string) === 'unvalidated')).toBe(false)
   })
 
   it('groupe des dates en périodes de jours ouvrés', () => {

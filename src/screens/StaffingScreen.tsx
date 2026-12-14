@@ -8,7 +8,6 @@ import {
   NeedPrestationError,
   pasteActualCells,
   pasteStaffedCells,
-  reopenWeek,
   resetWeekToStaffing,
   restoreActualCells,
   restoreStaffedCells,
@@ -17,7 +16,7 @@ import {
   setStaffedCell,
   setStaffedLeave,
   staffPeriod,
-  validateWeek,
+  setActualCheckedUntil,
   type ActualSnapshot,
   type Member,
   type PrestationInfo,
@@ -26,8 +25,8 @@ import {
   type StaffedSnapshot,
   type StaffingData,
 } from '../data'
-import { isActualDay, type WeekState } from '../domain/actuals'
-import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
+import { isActualDay, uncheckedWeeks, type WeekState } from '../domain/actuals'
+import { addDays, fmtShort, mondayOf, type IsoDate } from '../domain/dates'
 import { ExtraCostsModal } from './ExtraCostsModal'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
@@ -101,8 +100,7 @@ type Snap = { staffed: StaffedSnapshot } | { actual: ActualSnapshot } | { leave:
 const CROSSING = 'La sélection chevauche le réalisé et le staffing : agissez sur l’un ou l’autre.'
 const STATE_LABEL: Record<WeekState, string> = {
   suggested: 'proposé (staffing)',
-  entered: 'saisi, à valider',
-  validated: 'validé',
+  entered: 'saisi',
 }
 type PeriodForm = { personId: string; prestationId: string; from: IsoDate; to: IsoDate; perDay: string }
 
@@ -153,12 +151,11 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     }
     // État des semaines de réalisé : personne|lundi.
     const weekState = new Map<string, WeekState>(
-      staffing.weeks.map((w) => [`${w.person_id}|${w.week_start}`, w.validated ? 'validated' : 'entered']),
+      staffing.weeks.map((w) => [`${w.person_id}|${w.week_start}`, 'entered']),
     )
-    // Une semaine passée saisie ou validée montre le réalisé ; sinon (proposée, ou pas encore terminée), le staffing.
+    // Une semaine passée saisie montre le réalisé ; sinon (proposée, ou pas encore terminée), le staffing.
     const showsActual = (personId: string, d: IsoDate) =>
       isActualDay(d, frontier) && weekState.has(`${personId}|${mondayOf(d)}`)
-    const weekPeople = new Map<IsoDate, Set<string>>() // lundi → personnes avec staffing ou réalisé
     const rawParts = new Map<string, Map<string, number>>() // personne|date → prestation → j staffés
     const staffedParts = new Map<string, Map<string, number>>() // personne|date → prestation → j affichés
     const covered = new Map<string, number>() // générique|date|prestation → j
@@ -184,14 +181,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       }
       const role = roleOfPerson.get(s.person_id)
       if (role) add(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
-      const w = mondayOf(s.date)
-      weekPeople.set(w, (weekPeople.get(w) ?? new Set()).add(s.person_id))
       if (keep(s.prestation_id)) addPart(rawParts, `${s.person_id}|${s.date}`, s.prestation_id, s.days)
       if (!showsActual(s.person_id, s.date)) shown(s.person_id, s.prestation_id, s.date, s.days)
     }
     for (const a of staffing.actual) {
-      const w = mondayOf(a.date)
-      weekPeople.set(w, (weekPeople.get(w) ?? new Set()).add(a.person_id))
       if (showsActual(a.person_id, a.date)) shown(a.person_id, a.prestation_id, a.date, a.days)
     }
     const rolePlan = new Map<string, number>() // rôle|date
@@ -231,7 +224,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       staffedParts,
       rawParts,
       weekState,
-      weekPeople,
       covers,
       roleStaffed,
       rolePlan,
@@ -333,7 +325,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     }
   }
 
-  /** Écriture sans message de retour (réalisé, validation). */
+  /** Écriture sans message de retour (réalisé, date de vérification). */
   const run = (p: Promise<unknown>, done?: string) => write(p.then(() => done ?? ''), (msg) => msg && showToast(msg))
 
   /** Saisie d'un jour de réalisé ; demande la prestation s'il n'y a ni réalisé ni staffing à reprendre. */
@@ -397,62 +389,35 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     setPeriod(null)
   }
 
-  // ── Validation du réalisé (SPEC §3.5, §5, 1.6) ──
-  /** Personnes d'une semaine : membres actifs, plus quiconque y a du staffing ou du réalisé. */
-  const weekMembers = (monday: IsoDate) =>
-    members.filter((m) => m.person.active || !!model.weekPeople.get(monday)?.has(m.person.id))
-  const weekStatus = (monday: IsoDate) => {
-    const people = weekMembers(monday)
-    const validated = people.filter((m) => model.weekState.get(`${m.person.id}|${monday}`) === 'validated')
-    return { people, validated, remaining: people.filter((m) => !validated.includes(m)) }
-  }
+  // ── Réalisé vérifié jusqu'au (SPEC 1.7) : repère indicatif, sans effet sur les calculs ──
+  const checked = project.actual_checked_until
+  /** Jour passé non vérifié (après la date « vérifié jusqu'au », ou toutes sans date). */
+  const isUnchecked = (d: IsoDate) => isPast(d) && (!checked || d > checked)
+  const unchecked = uncheckedWeeks(project.start_date, today, checked)
+  const setChecked = (date: IsoDate | null) =>
+    void run(
+      setActualCheckedUntil(projectId, date),
+      date ? `Réalisé vérifié jusqu’au ${fmtShort(date)}.` : 'Date de vérification effacée.',
+    )
   const openMenu = (e: MouseEvent, title: string, items: MenuItem[]) => {
     e.preventDefault()
     e.stopPropagation()
     if (items.length) setMenu({ x: e.clientX, y: e.clientY, title, items })
-  }
-  const openWeekMenu = (e: MouseEvent, monday: IsoDate) => {
-    const { people, validated, remaining } = weekStatus(monday)
-    const items: MenuItem[] = []
-    if (remaining.length)
-      items.push({
-        label: remaining.length === people.length ? 'Valider la semaine' : `Valider les ${remaining.length} restantes`,
-        hint: 'Une semaine non saisie est validée telle que proposée par le staffing.',
-        onClick: () =>
-          void run(
-            validateWeek(projectId, monday, remaining.map((m) => m.person.id)),
-            `Semaine du ${fmtShort(monday)} validée pour ${remaining.length} personne${remaining.length > 1 ? 's' : ''}.`,
-          ),
-      })
-    if (validated.length)
-      items.push({
-        label: validated.length === people.length ? 'Rouvrir la semaine' : `Rouvrir les ${validated.length} validées`,
-        onClick: () => void run(reopenWeek(projectId, monday, validated.map((m) => m.person.id)), 'Semaine rouverte.'),
-      })
-    openMenu(e, `Réalisé · semaine du ${fmtShort(monday)}`, items)
   }
   const openPersonMenu = (e: MouseEvent, m: Member, d: IsoDate) => {
     const monday = mondayOf(d)
     const state = weekStateOf(m.person.id, d)
     const pid = m.person.id
     const items: MenuItem[] =
-      state === 'validated'
-        ? [{ label: 'Rouvrir la semaine', onClick: () => void run(reopenWeek(projectId, monday, [pid]), 'Semaine rouverte.') }]
-        : [
+      state === 'entered'
+        ? [
             {
-              label: 'Valider la semaine',
-              onClick: () => void run(validateWeek(projectId, monday, [pid]), `Semaine de ${name(m)} validée.`),
+              label: 'Revenir au staffing',
+              hint: 'Abandonne la saisie de la semaine : le staffing est de nouveau proposé.',
+              onClick: () => void run(resetWeekToStaffing(projectId, pid, monday), 'Saisie abandonnée : retour au staffing.'),
             },
-            ...(state === 'entered'
-              ? [
-                  {
-                    label: 'Revenir au staffing',
-                    hint: 'Abandonne la saisie de la semaine : le staffing est de nouveau proposé.',
-                    onClick: () => void run(resetWeekToStaffing(projectId, pid, monday), 'Saisie abandonnée : retour au staffing.'),
-                  },
-                ]
-              : []),
           ]
+        : []
     openMenu(e, `${name(m)} · semaine du ${fmtShort(monday)} (${STATE_LABEL[state]})`, items)
   }
 
@@ -534,9 +499,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           ? restoreActualCells(projectId, snap.actual)
           : restoreStaffedCells(projectId, snap.staffed),
     edit: (row, col, initial) => {
-      const { kind, id } = parseRowKey(row)
-      if (kind !== 'p' || scale !== 'day' || holidays.has(col)) return
-      if (isPast(col) ? weekStateOf(id, col) === 'validated' : !ref) return
+      if (parseRowKey(row).kind !== 'p' || scale !== 'day' || holidays.has(col)) return
+      if (!isPast(col) && !ref) return
       setEditInit(initial)
       setEditing(`${row}|${col}`)
     },
@@ -643,12 +607,13 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               const planned = past ? rawStaffedOn(m.person.id, d, scope) : 0
               const differs = state !== null && state !== 'suggested' && Math.abs(v - planned) > 0.001
               const blocked = holidays.has(d) || (!past && off >= 1)
-              const editable = !holidays.has(d) && (past ? state !== 'validated' : !!ref)
+              const editable = !holidays.has(d) && (past || !!ref)
               const tip = [
                 `${name(m)} · ${fmtShort(d)}${state ? ` · réalisé ${STATE_LABEL[state]}` : ''}`,
                 ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
                 differs ? `Staffé : ${fmtNum(planned)} j` : '',
-                state ? 'Clic droit : valider, rouvrir, revenir au staffing' : '',
+                state === 'entered' ? 'Clic droit : revenir au staffing' : '',
+                past ? (isUnchecked(d) ? 'Réalisé non vérifié' : 'Réalisé vérifié') : '',
                 model.covers.get(k)?.size
                   ? `Remplace : ${[...model.covers.get(k)!].map((g) => resById.get(g)?.label).join(', ')}`
                   : '',
@@ -668,6 +633,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 editable && !blocked ? 'editable' : '',
                 state ? `actual ${state}` : '',
                 differs ? 'differs' : '',
+                past && isUnchecked(d) ? 'unchecked' : '',
                 d === frontier ? 'frontier' : '',
               ]
                 .filter(Boolean)
@@ -790,39 +756,54 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const colCount = scale === 'day' ? days.length : (buckets?.periods.length ?? 0)
   const showsPast = scale === 'day' && days.some(isPast)
 
-  /** Ligne d'état du réalisé : une case par semaine terminée, avec son menu de validation. */
-  const actualRow = () => (
-    <tr className="actual-row">
-      <th className="sticky" title="Réalisé des semaines terminées : saisi et validé par le chef de projet">
-        <span className="role-head">
-          <strong>Réalisé</strong>
-          <span className="muted">semaines terminées</span>
-        </span>
-      </th>
-      {weeksOf(days).map((w) => {
-        if (w.monday >= frontier)
+  /**
+   * Ligne Réalisé (SPEC 1.7) : deux bandes continues sur les semaines terminées,
+   * « ✓ Vérifié » puis « Non vérifié ». Un clic sur une semaine y déplace la limite.
+   */
+  const actualRow = () => {
+    const weeks = weeksOf(days)
+    const checkedWeek = (monday: IsoDate) => !!checked && addDays(monday, 4) <= checked
+    return (
+      <tr className="actual-row">
+        <th className="sticky" title="Réalisé des semaines terminées : la saisie si elle existe, sinon le staffing">
+          <span className="role-head">
+            <strong>Réalisé</strong>
+            <span className="muted">vérifié / non vérifié</span>
+          </span>
+        </th>
+        {weeks.map((w, i) => {
+          if (w.monday >= frontier)
+            return (
+              <td key={w.monday} colSpan={w.days.length} className="actual-week future" onMouseDown={sel.startFree}>
+                {w.monday === frontier && <span className="muted">Staffing →</span>}
+              </td>
+            )
+          const ok = checkedWeek(w.monday)
+          const prev = weeks[i - 1]
+          const startsBand = !prev || prev.monday >= frontier || checkedWeek(prev.monday) !== ok
+          const friday = addDays(w.monday, 4)
+          // Recliquer la dernière semaine vérifiée recule la limite d'une semaine.
+          const target = ok && checked === friday ? addDays(friday, -7) : friday
+          const next = target < project.start_date ? null : target
           return (
-            <td key={w.monday} colSpan={w.days.length} className="actual-week future" onMouseDown={sel.startFree}>
-              {w.monday === frontier && <span className="muted">Staffing →</span>}
+            <td
+              key={w.monday}
+              colSpan={w.days.length}
+              className={`actual-week ${ok ? 'checked' : 'unchecked'}${startsBand ? ' band-start' : ''}`}
+              title={
+                next
+                  ? `Semaine du ${fmtShort(w.monday)} · ${ok ? 'vérifiée' : 'non vérifiée'} — cliquer : vérifié jusqu’au ${fmtShort(next)}`
+                  : 'Cliquer : plus aucune semaine vérifiée'
+              }
+              onClick={() => setChecked(next)}
+            >
+              {startsBand && <span>{ok ? '✓ Vérifié' : 'Non vérifié'}</span>}
             </td>
           )
-        const { people, validated } = weekStatus(w.monday)
-        const done = people.length > 0 && validated.length === people.length
-        return (
-          <td key={w.monday} colSpan={w.days.length} className={`actual-week${done ? ' done' : ''}`}>
-            <button
-              type="button"
-              className={`chip ${done ? 'ok' : 'warn'}`}
-              title="Valider ou rouvrir la semaine"
-              onClick={(e) => openWeekMenu(e, w.monday)}
-            >
-              {done ? '✓ validée' : `${validated.length} / ${people.length} validées ▾`}
-            </button>
-          </td>
-        )
-      })}
-    </tr>
-  )
+        })}
+      </tr>
+    )
+  }
 
   /** « + Personne » sous une prestation : réalisé hors staffing (regroupement par prestation). */
   const addPersonRow = (prestaId: string, listed: Member[]) => {
@@ -882,6 +863,24 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           )}
         </span>
         <span className="actions">
+          <span className={`chip ${unchecked.length ? 'warn' : 'ok'}`} title="Repère indicatif : sans effet sur le consommé ni les alertes">
+            {checked ? `Réalisé vérifié jusqu’au ${fmtShort(checked)}` : 'Réalisé non vérifié'}
+            {unchecked.length > 0 && ` · ${unchecked.length} semaine${unchecked.length > 1 ? 's' : ''} non vérifiée${unchecked.length > 1 ? 's' : ''}`}
+          </span>
+          <input
+            type="date"
+            className="field boxed small"
+            aria-label="Réalisé vérifié jusqu’au"
+            title="Réalisé vérifié jusqu’au"
+            value={checked ?? ''}
+            max={addDays(frontier, -1)}
+            onChange={(e) => setChecked(e.target.value || null)}
+          />
+          {checked && (
+            <button type="button" className="btn ghost small" onClick={() => setChecked(null)} title="Effacer la date de vérification">
+              Effacer
+            </button>
+          )}
           <button type="button" className="btn small" onClick={() => setCostsOpen(true)} title="Coûts hors équipe réels, en regard du budget">
             Coûts hors équipe
           </button>
@@ -1243,7 +1242,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               <i className="sw actual-differs" /> réalisé ≠ staffé
             </span>
             <span>
-              <i className="sw actual-validated" /> semaine validée
+              <i className="sw actual-unchecked" /> réalisé non vérifié
             </span>
           </>
         )}
@@ -1259,7 +1258,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 'Retour arrière retire 0,25 j ; Suppr remet à 0 (le congé reste).',
                 '« C » pose 1 j de congé, « 0,5C » une demi-journée, « 0C » retire le congé ; il vaut pour tous les projets de la personne. La charge du projet en trop ce jour-là redevient à pourvoir.',
                 'Une saisie reprend d’abord ce qui reste à pourvoir ce jour-là, puis la prestation qui manque le plus.',
-                'Semaines terminées : on saisit le réalisé, pré-rempli par le staffing ; clic droit pour valider la semaine, la rouvrir ou revenir au staffing.',
+                'Semaines terminées : on saisit le réalisé, pré-rempli par le staffing ; clic droit pour revenir au staffing. La ligne Réalisé marque jusqu’où il est vérifié (indicatif) : un clic sur une semaine y place la limite.',
                 'Un collage ou un effacement ne peut pas chevaucher le réalisé et le staffing.',
               ]}
             />
@@ -1498,7 +1497,7 @@ function PhaseStatus({
   )
 }
 
-/** Menu contextuel (validation du réalisé) : se ferme au clic dehors ou par Échap. */
+/** Menu contextuel (réalisé : revenir au staffing) : se ferme au clic dehors ou par Échap. */
 function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }) {
   return (
     <div className="ctx-backdrop" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())}>

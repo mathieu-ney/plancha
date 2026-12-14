@@ -780,20 +780,24 @@ table.spread-lines tr.spread-group th { background: var(--surface); color: var(-
 /* ── Réalisé dans le Staffing (SPEC 1.6) ── */
 table.cal td.cell.actual { opacity: 1; }
 table.cal td.cell.actual.suggested { font-style: italic; opacity: .55; }
-table.cal td.cell.actual.validated { box-shadow: inset 0 -2px 0 #4e8f63; }
-table.cal td.cell.actual.validated.editable { cursor: default; }
+/* Réalisé non vérifié (SPEC 1.7) : légère teinte orangée, sur les cases vides comme pleines. */
+table.cal td.cell.unchecked { background-image: linear-gradient(rgb(245 158 11 / 10%), rgb(245 158 11 / 10%)); }
+table.cal td.cell.unchecked.differs { background-image: linear-gradient(45deg, #2563eb 0 5px, transparent 5px), linear-gradient(rgb(245 158 11 / 10%), rgb(245 158 11 / 10%)); }
 table.cal td.cell.differs { background-image: linear-gradient(45deg, #2563eb 0 5px, transparent 5px); }
 table.cal td.frontier { box-shadow: inset 2px 0 0 var(--accent); }
 table.cal tr.actual-row th.sticky { background: var(--bg); font-size: 13px; padding-left: 8px; }
 table.cal tr.actual-row th.sticky .role-head { display: flex; align-items: center; gap: 6px; }
 table.cal tr.actual-row th.sticky .muted { font-size: 11px; font-weight: 400; }
-table.cal td.actual-week { text-align: center; height: 26px; background: var(--bg); border-radius: 4px; }
-table.cal td.actual-week.future { background: none; text-align: left; font-size: 11px; padding-left: 6px; }
-table.cal td.actual-week .chip { border: 0; cursor: pointer; font: inherit; font-size: 11px; }
+table.cal td.actual-week { height: 22px; font-size: 11px; font-weight: 600; text-align: left; padding-left: 6px; cursor: pointer; border-radius: 0; white-space: nowrap; }
+table.cal td.actual-week.checked { background: #dcf1e3; color: #2f6b45; }
+table.cal td.actual-week.unchecked { background: #fdebd3; color: #9a5b13; }
+table.cal td.actual-week.band-start { border-radius: 6px 0 0 6px; }
+table.cal td.actual-week:not(.future):hover { filter: brightness(.96); }
+table.cal td.actual-week.future { background: none; cursor: default; font-weight: 400; }
 table.cal tr.add-row select { width: 100%; font-size: 11.5px; }
 .legend .sw.actual-suggested { background: #b9e3c6; opacity: .55; }
 .legend .sw.actual-differs { background: linear-gradient(45deg, #2563eb 0 6px, #eef0f4 6px); }
-.legend .sw.actual-validated { background: #b9e3c6; box-shadow: inset 0 -2px 0 #4e8f63; }
+.legend .sw.actual-unchecked { background: #fdebd3; }
 .ctx-backdrop { position: fixed; inset: 0; z-index: 60; }
 .ctx-menu { position: fixed; min-width: 220px; max-width: 280px; background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgb(15 23 42 / 16%); padding: 4px; display: flex; flex-direction: column; }
 .ctx-menu .ctx-title { font-size: 11px; color: var(--muted, #6b7080); padding: 6px 8px 4px; }

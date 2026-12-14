@@ -18,6 +18,8 @@ export type Project = {
   margin_threshold: number
   /** Taux de congés des ressources génériques (SPEC 1.5), proposé à chaque répartition. */
   leave_rate: number
+  /** Réalisé vérifié jusqu'au (SPEC 1.7) : repère indicatif, sans effet sur les calculs. */
+  actual_checked_until: IsoDate | null
 }
 
 export type Phase = {
