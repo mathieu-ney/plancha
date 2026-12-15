@@ -28,6 +28,7 @@ import {
 import { isActualDay, uncheckedWeeks, type WeekState } from '../domain/actuals'
 import { addDays, fmtShort, mondayOf, type IsoDate } from '../domain/dates'
 import { ExtraCostsModal } from './ExtraCostsModal'
+import { StaffingDetail, type DetailTarget } from './StaffingDetail'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
 import { parseNum, showToast } from '../ui/actions'
@@ -122,6 +123,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const [askPresta, setAskPresta] = useState<AskPresta | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [costsOpen, setCostsOpen] = useState(false)
+  /** Volet de détail : personne ou ressource générique (ids, pour suivre les rechargements). */
+  const [detail, setDetail] = useState<{ kind: 'person' | 'generic'; id: string } | null>(null)
   /** Personnes ajoutées à la main sous une prestation (réalisé hors staffing). */
   const [extraPeople, setExtraPeople] = useState<Map<string, Set<string>>>(new Map())
   // Frontière (SPEC §3.5, 1.6) : avant le lundi de la semaine en cours, réalisé ; ensuite, staffing.
@@ -164,7 +167,9 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const rolePhaseStaffed = new Map<string, number>() // rôle|phase
     const prestaStaffed = new Map<string, number>() // prestation|date
     const personPresta = new Set<string>() // personne|prestation (chargée au moins un jour)
+    const allParts = new Map<string, Map<string, number>>() // personne|date → prestation → j affichés, sans filtre
     const shown = (personId: string, prestationId: string, date: IsoDate, days: number) => {
+      addPart(allParts, `${personId}|${date}`, prestationId, days)
       if (!keep(prestationId)) return
       const role = roleOfPerson.get(personId)
       addPart(staffedParts, `${personId}|${date}`, prestationId, days)
@@ -194,16 +199,18 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const prestaPlan = new Map<string, number>() // prestation|date
     const remainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j
     const remainingByPresta = new Map<string, number>() // générique|prestation
+    const allRemainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j, sans filtre
     for (const p of staffing.planned) {
       const g = resById.get(p.generic_resource_id)
       if (!g) continue
       const sp = span.get(g.id)
       span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
+      const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
+      if (left > 0.001) addPart(allRemainingParts, `${g.id}|${p.date}`, p.prestation_id, left)
       if (!keep(p.prestation_id)) continue
       add(rolePlan, `${g.role_id}|${p.date}`, p.days)
       add(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
       add(prestaPlan, `${prestaById.get(p.prestation_id)?.phase_id}|${p.date}`, p.days) // total de la phase
-      const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
       if (left > 0.001) {
         add(remaining, `${g.id}|${p.date}`, left)
         add(remainingTotal, g.id, left)
@@ -222,6 +229,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const elsewhere = new Map(staffing.elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days]))
     return {
       staffedParts,
+      allParts,
       rawParts,
       weekState,
       covers,
@@ -237,6 +245,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       personPresta,
       remainingParts,
       remainingByPresta,
+      allRemainingParts,
       timeOff,
       elsewhere,
     }
@@ -580,19 +589,27 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   /** Ligne d'une personne ; `scope` : prestation du groupe (regroupement par prestation). */
   const renderPerson = (m: Member, scope: string | null) => {
     const rowKey = scope ? `p:${m.person.id}@${scope}` : `p:${m.person.id}`
+    const open = () => setDetail({ kind: 'person', id: m.person.id })
+    const on = detail?.kind === 'person' && detail.id === m.person.id
     return (
-      <tr key={rowKey} className="res-row person-row">
+      <tr key={rowKey} className={`res-row person-row${on ? ' detail-on' : ''}`}>
         <th
           className="sticky selectable"
           title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}
-          onClick={(e) => sel.selectRow(rowKey, e)}
+          onClick={(e) => !(e.target as HTMLElement).closest('button') && sel.selectRow(rowKey, e)}
         >
           <span className="res-label">
             {scope && <span className="role-tag">{roleById.get(m.role_id)?.code}</span>}
-            {name(m)}
+            <button type="button" className="res-open" title="Détail par projet et par prestation" onClick={open}>
+              {name(m)}
+            </button>
           </span>
           {!m.person.active && <span className="chip">inactif</span>}
-          {m.other_projects.length > 0 && <span className="elsewhere-tag">+{m.other_projects.length} projet</span>}
+          {m.other_projects.length > 0 && (
+            <button type="button" className="elsewhere-tag" title={`Aussi sur : ${m.other_projects.join(', ')} · voir le détail`} onClick={open}>
+              +{m.other_projects.length} projet
+            </button>
+          )}
         </th>
         {scale === 'day'
           ? days.map((d) => {
@@ -705,16 +722,28 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const renderGeneric = (g: StaffingData['resources'][number], scope: string | null, canAssign: boolean) => {
     const rowKey = scope ? `g:${g.id}@${scope}` : `g:${g.id}`
                       const sp = model.span.get(g.id)
+    const on = detail?.kind === 'generic' && detail.id === g.id
     return (
-      <tr key={rowKey} className="res-row generic-row">
+      <tr key={rowKey} className={`res-row generic-row${on ? ' detail-on' : ''}`}>
         <th
           className="sticky selectable"
-          onClick={(e) => (e.target as HTMLElement).tagName !== 'BUTTON' && sel.selectRow(rowKey, e)}
+          onClick={(e) => !(e.target as HTMLElement).closest('button') && sel.selectRow(rowKey, e)}
           title={sp ? `Arrivée ${fmtShort(sp.first)} · sortie ${fmtShort(sp.last)} (plan V${ref?.number})` : undefined}
         >
           <span className="res-label">
             {scope && <span className="role-tag">{roleById.get(g.role_id)?.code}</span>}
-            {g.label}
+            {scope ? (
+              g.label
+            ) : (
+              <button
+                type="button"
+                className="res-open"
+                title="Détail du reste à pourvoir par prestation"
+                onClick={() => setDetail({ kind: 'generic', id: g.id })}
+              >
+                {g.label}
+              </button>
+            )}
           </span>
           <span className="muted"> à pourvoir {fmtNum((scope ? model.remainingByPresta.get(`${g.id}|${scope}`) : model.remainingTotal.get(g.id)) ?? 0)} j</span>{' '}
           {canAssign && (
@@ -753,6 +782,21 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     )
   }
   const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
+
+  // ── Volet de détail (personne ou ressource générique) ──
+  const phaseOrder = new Map(phases.map((ph, i) => [ph.id, i]))
+  const orderedPrestations = prestations
+    .filter((p) => inRef.has(p.id))
+    .sort((a, b) => (phaseOrder.get(a.phase_id) ?? 0) - (phaseOrder.get(b.phase_id) ?? 0) || a.sort_order - b.sort_order)
+  const roleLines = new Set(staffing.lines.filter((l) => l.days > 0).map((l) => `${l.role_id}|${l.prestation_id}`))
+  const detailMember = detail?.kind === 'person' ? personById.get(detail.id) : undefined
+  const detailGeneric = detail?.kind === 'generic' && grouping === 'role' ? resById.get(detail.id) : undefined
+  const detailTarget: DetailTarget | null = detailMember
+    ? { kind: 'person', member: detailMember }
+    : detailGeneric
+      ? { kind: 'generic', id: detailGeneric.id, label: detailGeneric.label, roleId: detailGeneric.role_id }
+      : null
+
   const colCount = scale === 'day' ? days.length : (buckets?.periods.length ?? 0)
   const showsPast = scale === 'day' && days.some(isPast)
 
@@ -1214,6 +1258,45 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         </table>
       </div>
       <SelectionBar sel={sel} clip={clip} labelOf={personLabel} defaultUntil={defaultRepeatUntil(days[days.length - 1], phases)} />
+      {detailTarget && (
+        <StaffingDetail
+          target={detailTarget}
+          projectId={projectId}
+          projectName={project.name}
+          roleLabel={(id) => {
+            const r = roleById.get(id)
+            return r ? `${r.code} · ${r.label}` : ''
+          }}
+          days={days}
+          periods={scale === 'day' ? null : (buckets?.periods ?? [])}
+          keyOf={(d) => buckets?.keyOf(d) ?? d}
+          projectDays={projectDays}
+          projectRange={{ from: project.start_date, to: project.end_date }}
+          phases={phases}
+          prestations={orderedPrestations}
+          roleHasLine={(roleId, pid) => roleLines.has(`${roleId}|${pid}`)}
+          partsOf={(pid, d) => model.allParts.get(`${pid}|${d}`)}
+          remainingOf={(gid, d) => model.allRemainingParts.get(`${gid}|${d}`)}
+          timeOffOf={(pid, d) => model.timeOff.get(`${pid}|${d}`) ?? 0}
+          dayClass={dayClass}
+          holidays={holidays}
+          isPast={isPast}
+          canEdit={!!ref}
+          onCommit={(pid, d, presta, v) =>
+            write(setStaffedCell(projectId, pid, d, v, presta), (msg) => {
+              const m = personById.get(pid)
+              if (msg && m) showToast(`${name(m)}, ${fmtShort(d)} : ${msg}`)
+            })
+          }
+          onAssign={
+            detailTarget.kind === 'generic' && members.some((m) => m.role_id === detailTarget.roleId && m.person.active)
+              ? () => openAssign(detailTarget.id)
+              : undefined
+          }
+          onClose={() => setDetail(null)}
+          wrapRef={sel.wrapRef}
+        />
+      )}
       <div className="legend">
         <span>
           <i className="sw full" /> 1 j

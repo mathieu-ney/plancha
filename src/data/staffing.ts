@@ -127,6 +127,32 @@ export async function getStaffing(projectId: string): Promise<StaffingData> {
   return data
 }
 
+/** Affectation staffée d'une personne sur un autre projet (volet de détail du Staffing). */
+export type ElsewhereLoad = {
+  project_id: string
+  project_name: string
+  prestation_id: string
+  prestation_label: string
+  date: IsoDate
+  days: number
+}
+
+/** Staffing d'une personne sur ses autres projets, du … au …, par prestation et par jour. */
+export function getPersonElsewhere(personId: string, projectId: string, from: IsoDate, to: IsoDate): Promise<ElsewhereLoad[]> {
+  return select<ElsewhereLoad>(
+    `select s.project_id, pj.name as project_name, s.prestation_id, pr.label as prestation_label,
+            s.date::text as date, sum(s.days)::float8 as days
+     from staffed_load s
+     join project pj on pj.id = s.project_id
+     join prestation pr on pr.id = s.prestation_id
+     left join phase ph on ph.id = pr.phase_id
+     where s.person_id = $1 and s.project_id <> $2 and s.date between $3 and $4
+     group by s.project_id, pj.name, s.prestation_id, pr.label, ph.sort_order, pr.sort_order, s.date
+     order by pj.name, ph.sort_order, pr.sort_order, pr.label, s.date`,
+    [personId, projectId, from, to],
+  )
+}
+
 // ───────────── Modèle en mémoire (écritures) ─────────────
 
 type Row = { prestationId: string; genericId: string | null; q: number }
@@ -274,7 +300,11 @@ class StaffingModel {
       throw new Error(isWeekend(date) || this.holidays.has(date) ? `${fmtShort(date)} est férié.` : `${fmtShort(date)} : congé toute la journée.`)
     }
     if (others + target > cap) {
-      throw new Error(`${fmtShort(date)} : ${fmtQ(cap)} j disponible au plus (congé ce jour-là).`)
+      throw new Error(
+        others > 0
+          ? `${fmtShort(date)} : ${fmtQ(Math.max(0, cap - others))} j libre au plus, ${fmtQ(others)} j étant déjà sur d’autres prestations.`
+          : `${fmtShort(date)} : ${fmtQ(cap)} j disponible au plus (congé ce jour-là).`,
+      )
     }
 
     // Reste à pourvoir du jour pour le rôle, par prestation et par ressource générique.
