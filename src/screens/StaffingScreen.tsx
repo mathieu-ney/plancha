@@ -27,6 +27,7 @@ import {
 } from '../data'
 import { isActualDay, uncheckedWeeks, type WeekState } from '../domain/actuals'
 import { addDays, fmtShort, mondayOf, type IsoDate } from '../domain/dates'
+import { ActualCheckButton } from './ActualCheck'
 import { ExtraCostsModal } from './ExtraCostsModal'
 import { StaffingDetail, type DetailTarget } from './StaffingDetail'
 import { holidaySet, workingDays } from '../domain/holidays'
@@ -900,24 +901,17 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           )}
         </span>
         <span className="actions">
-          <span className={`chip ${unchecked.length ? 'warn' : 'ok'}`} title="Repère indicatif : sans effet sur le consommé ni les alertes">
-            {checked ? `Réalisé vérifié jusqu’au ${fmtShort(checked)}` : 'Réalisé non vérifié'}
-            {unchecked.length > 0 && ` · ${unchecked.length} semaine${unchecked.length > 1 ? 's' : ''} non vérifiée${unchecked.length > 1 ? 's' : ''}`}
-          </span>
-          <input
-            type="date"
-            className="field boxed small"
-            aria-label="Réalisé vérifié jusqu’au"
-            title="Réalisé vérifié jusqu’au"
-            value={checked ?? ''}
-            max={addDays(frontier, -1)}
-            onChange={(e) => setChecked(e.target.value || null)}
+          <ActualCheckButton
+            checked={checked}
+            unchecked={unchecked}
+            frontier={frontier}
+            projectStart={project.start_date}
+            onSet={setChecked}
+            onGo={(monday) => {
+              setScale('day')
+              setStart(monday)
+            }}
           />
-          {checked && (
-            <button type="button" className="btn ghost small" onClick={() => setChecked(null)} title="Effacer la date de vérification">
-              Effacer
-            </button>
-          )}
           <button type="button" className="btn small" onClick={() => setCostsOpen(true)} title="Coûts hors équipe réels, en regard du budget">
             Coûts hors équipe
           </button>
@@ -1008,7 +1002,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                 setPeriod({ personId: members[0]?.person.id ?? '', prestationId: '', from: days[0], to: days[4], perDay: '1' })
               }}
             >
-              Saisir une période…
+              Saisir une affectation…
             </button>
           )}
         </div>
@@ -1411,7 +1405,7 @@ function PeriodFormCard({
   const valid = !!value.personId && value.from <= value.to
   return (
     <Modal
-      title="Saisir une période"
+      title="Saisir une affectation"
       width={520}
       onClose={onCancel}
       footer={
