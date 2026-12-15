@@ -15,13 +15,11 @@ export function CalendarNav({
   start,
   setStart,
   days,
-  phases,
   arrowKeys = true,
 }: {
   start: IsoDate
   setStart: (d: IsoDate) => void
   days: IsoDate[]
-  phases: ProjectSettings['phases']
   /** Flèches gauche / droite du clavier : semaine précédente / suivante (quand aucune cellule n'est sélectionnée). */
   arrowKeys?: boolean
 }) {
@@ -63,23 +61,6 @@ export function CalendarNav({
       <button type="button" className="btn small" onClick={() => setStart(addWeeks(start, weeks))} title="Période suivante">
         »
       </button>
-      <select
-        className="field boxed"
-        style={{ width: 200 }}
-        value=""
-        aria-label="Aller à une phase"
-        onChange={(e) => {
-          const p = phases.find((x) => x.id === e.target.value)
-          if (p) setStart(mondayOf(p.start_date))
-        }}
-      >
-        <option value="">Aller à une phase…</option>
-        {phases.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name} ({fmtShort(p.start_date)})
-          </option>
-        ))}
-      </select>
       <span className="muted">
         {fmtShort(days[0])} → {fmtShort(days[days.length - 1])}
       </span>

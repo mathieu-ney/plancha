@@ -109,10 +109,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const { project, phases, sprints, members } = settings
   const { start, setStart, days, today, setWeeks } = useCalendarWindow(project, focus)
   const [scale, setScale] = useState<Scale>('day')
-  const [roleFilter, setFilter] = useState('')
   const [grouping, setGrouping] = useGrouping()
-  // Le filtre par prestation n'existe qu'en regroupement par rôle (par prestation, chaque groupe en tient lieu).
-  const filter = grouping === 'role' ? roleFilter : ''
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
   const [saving, setSaving] = useState(0)
@@ -142,7 +139,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const prestaById = useMemo(() => new Map(prestations.map((p) => [p.id, p])), [prestations])
   const resById = useMemo(() => new Map(staffing.resources.map((r) => [r.id, r])), [staffing.resources])
   const roleOfPerson = useMemo(() => new Map(members.map((m) => [m.person.id, m.role_id])), [members])
-  const keep = (pid: string) => !filter || pid === filter
 
   // ── Agrégats par jour ──
   const model = useMemo(() => {
@@ -167,10 +163,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const rolePhaseStaffed = new Map<string, number>() // rôle|phase
     const prestaStaffed = new Map<string, number>() // prestation|date
     const personPresta = new Set<string>() // personne|prestation (chargée au moins un jour)
-    const allParts = new Map<string, Map<string, number>>() // personne|date → prestation → j affichés, sans filtre
     const shown = (personId: string, prestationId: string, date: IsoDate, days: number) => {
-      addPart(allParts, `${personId}|${date}`, prestationId, days)
-      if (!keep(prestationId)) return
       const role = roleOfPerson.get(personId)
       addPart(staffedParts, `${personId}|${date}`, prestationId, days)
       if (role) add(roleStaffed, `${role}|${date}`, days)
@@ -186,7 +179,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       }
       const role = roleOfPerson.get(s.person_id)
       if (role) add(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
-      if (keep(s.prestation_id)) addPart(rawParts, `${s.person_id}|${s.date}`, s.prestation_id, s.days)
+      addPart(rawParts, `${s.person_id}|${s.date}`, s.prestation_id, s.days)
       if (!showsActual(s.person_id, s.date)) shown(s.person_id, s.prestation_id, s.date, s.days)
     }
     for (const a of staffing.actual) {
@@ -199,15 +192,12 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const prestaPlan = new Map<string, number>() // prestation|date
     const remainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j
     const remainingByPresta = new Map<string, number>() // générique|prestation
-    const allRemainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j, sans filtre
     for (const p of staffing.planned) {
       const g = resById.get(p.generic_resource_id)
       if (!g) continue
       const sp = span.get(g.id)
       span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
       const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
-      if (left > 0.001) addPart(allRemainingParts, `${g.id}|${p.date}`, p.prestation_id, left)
-      if (!keep(p.prestation_id)) continue
       add(rolePlan, `${g.role_id}|${p.date}`, p.days)
       add(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
       add(prestaPlan, `${prestaById.get(p.prestation_id)?.phase_id}|${p.date}`, p.days) // total de la phase
@@ -229,7 +219,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const elsewhere = new Map(staffing.elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days]))
     return {
       staffedParts,
-      allParts,
       rawParts,
       weekState,
       covers,
@@ -245,12 +234,11 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       personPresta,
       remainingParts,
       remainingByPresta,
-      allRemainingParts,
       timeOff,
       elsewhere,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [staffing, filter, prestaById, resById, roleOfPerson, inRef, frontier])
+  }, [staffing, prestaById, resById, roleOfPerson, inRef, frontier])
 
   /** Charge affichée : réalisé sur une semaine passée saisie ou validée, staffing sinon. */
   const staffedOn = (personId: string, d: IsoDate, scope: string | null = null) => {
@@ -294,7 +282,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const roleById = new Map(settings.roles.map((r) => [r.role.id, r.role]))
   const prestaGroups = phases.flatMap((ph) =>
     prestations
-      .filter((p) => p.phase_id === ph.id && inRef.has(p.id) && keep(p.id))
+      .filter((p) => p.phase_id === ph.id && inRef.has(p.id))
       .map((p) => {
         const roleIds = new Set(staffing.lines.filter((l) => l.prestation_id === p.id && l.days > 0).map((l) => l.role_id))
         return {
@@ -373,7 +361,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       return
     }
     const parts = model.staffedParts.get(`${m.person.id}|${d}`)
-    const only = scope ?? filter
+    const only = scope
     const current = only ? (parts?.get(only) ?? 0) : staffedOn(m.person.id, d)
     if (Math.abs(current - v) < 0.001) return
     if (isPast(d)) {
@@ -489,10 +477,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       if (past > 0 && past < cells.length) throw new Error(CROSSING)
       const target = cells.map((c) => ({ personId: c.target.split('@')[0], date: c.date, days: c.days }))
       if (past > 0) {
-        const r = await pasteActualCells(projectId, target, scope ?? (filter || null), dryRun)
+        const r = await pasteActualCells(projectId, target, scope, dryRun)
         return { ...r, snapshot: { actual: r.snapshot } }
       }
-      const r = await pasteStaffedCells(projectId, target, scope ?? (filter || null), dryRun)
+      const r = await pasteStaffedCells(projectId, target, scope, dryRun)
       return { ...r, snapshot: { staffed: r.snapshot } }
     },
     // Congé de la personne (référentiel, tous projets) ; Suppr n'y touche pas, « 0C » le retire.
@@ -530,8 +518,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     'data-row': row,
     'data-col': col,
   })
-
-  const label = filter ? prestaById.get(filter)?.label : undefined
 
   /** Cellules d'une ligne de groupe (rôle ou prestation) : prévu, écart au staffé. */
   const groupCells = (planOf: (d: IsoDate) => number, staffedOf: (d: IsoDate) => number) =>
@@ -1001,29 +987,12 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
 
       <div className="cal-toolbar">
         {scale === 'day' ? (
-          <CalendarNav start={start} setStart={setStart} days={days} phases={phases} arrowKeys={sel.cells().length === 0} />
+          <CalendarNav start={start} setStart={setStart} days={days} arrowKeys={sel.cells().length === 0} />
         ) : (
           <span className="muted">Lecture seule : totaux de jours par {scale === 'phase' ? 'phase' : scale}. Cliquer une colonne l'ouvre au jour.</span>
         )}
         <div className="form-row" style={{ gap: 6 }}>
           <GroupingToggle value={grouping} onChange={setGrouping} />
-          {grouping === 'role' && <label className="inline">
-            Prestation
-            <select className="field boxed" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="">Toutes</option>
-              {phases.map((ph) => (
-                <optgroup key={ph.id} label={ph.name}>
-                  {prestations
-                    .filter((p) => p.phase_id === ph.id && inRef.has(p.id))
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>}
           {scale === 'day' && (
             <button
               type="button"
@@ -1031,7 +1000,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               disabled={members.length === 0}
               onClick={() => {
                 setAssigning(null)
-                setPeriod({ personId: members[0]?.person.id ?? '', prestationId: filter, from: days[0], to: days[4], perDay: '1' })
+                setPeriod({ personId: members[0]?.person.id ?? '', prestationId: '', from: days[0], to: days[4], perDay: '1' })
               }}
             >
               Saisir une période…
@@ -1039,13 +1008,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           )}
         </div>
       </div>
-
-      {filter && (
-        <div className="notice ok">
-          Filtre « {label} »
-          <Hint rules={['Les cellules ne montrent que la part de cette prestation.', 'Toute saisie lui est imputée.']} />
-        </div>
-      )}
 
       {assigning && (
         <AssignForm
@@ -1275,8 +1237,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           phases={phases}
           prestations={orderedPrestations}
           roleHasLine={(roleId, pid) => roleLines.has(`${roleId}|${pid}`)}
-          partsOf={(pid, d) => model.allParts.get(`${pid}|${d}`)}
-          remainingOf={(gid, d) => model.allRemainingParts.get(`${gid}|${d}`)}
+          partsOf={(pid, d) => model.staffedParts.get(`${pid}|${d}`)}
+          remainingOf={(gid, d) => model.remainingParts.get(`${gid}|${d}`)}
           timeOffOf={(pid, d) => model.timeOff.get(`${pid}|${d}`) ?? 0}
           dayClass={dayClass}
           holidays={holidays}

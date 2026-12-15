@@ -57,10 +57,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const editable = isEditable(version.edit_state)
   const { project, phases } = settings
   const { setStart, days, today, start, setWeeks } = useCalendarWindow(project)
-  const [roleFilter, setFilter] = useState<string>('')
   const [grouping, setGrouping] = useGrouping()
-  // Le filtre par prestation n'existe qu'en regroupement par rôle (par prestation, chaque groupe en tient lieu).
-  const filter = grouping === 'role' ? roleFilter : ''
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [editing, setEditing] = useState<string | null>(null)
   const [editInit, setEditInit] = useState<string | undefined>(undefined)
@@ -88,14 +85,13 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const cells = useMemo(() => {
     const m = new Map<string, Map<string, number>>()
     for (const l of cal.loads) {
-      if (filter && l.prestation_id !== filter) continue
       const k = `${l.generic_resource_id}|${l.date}`
       const c = m.get(k) ?? new Map<string, number>()
       c.set(l.prestation_id, l.days)
       m.set(k, c)
     }
     return m
-  }, [cal.loads, filter])
+  }, [cal.loads])
 
   // Planifié par (phase, rôle), toutes dates, et lignes par (phase, rôle).
   const pairs = useMemo(() => {
@@ -183,7 +179,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     const inWindow = new Set(days)
     const m = new Map<string, number>()
     for (const l of data.loads) {
-      if ((filter && l.prestation_id !== filter) || !inWindow.has(l.date)) continue
+      if (!inWindow.has(l.date)) continue
       const k = `${grouping === 'role' ? roleOf.get(l.generic_resource_id) : l.prestation_id}|${mondayOf(l.date)}`
       m.set(k, (m.get(k) ?? 0) + l.days)
       // Par prestation, total de la phase aussi (clé phase|lundi).
@@ -210,7 +206,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
 
   const visibleResources = (roleId: string) =>
     cal.resources.filter(
-      (r) => r.role_id === roleId && cal.loads.some((l) => l.generic_resource_id === r.id && (!filter || l.prestation_id === filter)),
+      (r) => r.role_id === roleId && cal.loads.some((l) => l.generic_resource_id === r.id),
     )
   /** Ressource d'un identifiant : existante, ou nouvelle (rang suivant ceux du rôle). */
   const pendingIds = [...new Set([...extra.values()].flat().filter((x) => x.startsWith('new:')))]
@@ -244,7 +240,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const roleById = new Map(settings.roles.map((r) => [r.role.id, r.role]))
   const prestaGroups = phases.flatMap((ph) =>
     prestations
-      .filter((p) => p.phase_id === ph.id && (!filter || p.id === filter))
+      .filter((p) => p.phase_id === ph.id)
       .map((p) => ({
         presta: p,
         phase: ph,
@@ -292,7 +288,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     if (res.id.startsWith('new:')) {
       if (v === 0) return
       try {
-        const r = await addGenericResourceWithCell(version.id, res.role_id, date, v, scope ?? (filter || null))
+        const r = await addGenericResourceWithCell(version.id, res.role_id, date, v, scope ?? null)
         setExtra((m) => new Map([...m].map(([g, ids]) => [g, ids.map((x) => (x === res.id ? r.id : x))])))
         showToast(`${r.label} créée · ${fmtShort(date)} : ${r.message}`)
       } catch (e) {
@@ -301,7 +297,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       return
     }
     try {
-      const msg = await setPlannedCell(version.id, res.id, date, v, scope ?? (filter || null))
+      const msg = await setPlannedCell(version.id, res.id, date, v, scope ?? null)
       if (msg) {
         setLastImputation(new Map(lastImputation).set(`${res.id}|${date}`, msg))
         showToast(`${res.label}, ${fmtShort(date)} : ${msg}`)
@@ -392,7 +388,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       return pastePlannedCells(
         version.id,
         list.map((c) => ({ resourceId: c.target.split('@')[0], date: c.date, days: c.days })),
-        scope ?? (filter || null),
+        scope ?? null,
         dryRun,
         { clearAbsences: opts?.clear },
       )
@@ -420,8 +416,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     'data-row': row,
     'data-col': col,
   })
-
-  const label = filter ? prestaById.get(filter)?.label : undefined
 
   /** Cellules de la ligne de groupe : charge par semaine (rôle ou prestation), écart à la version comparée. */
   const weekCells = (id: string) =>
@@ -642,26 +636,9 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         />
       )}
       <div className="cal-toolbar">
-        <CalendarNav start={start} setStart={setStart} days={days} phases={phases} arrowKeys={sel.cells().length === 0} />
+        <CalendarNav start={start} setStart={setStart} days={days} arrowKeys={sel.cells().length === 0} />
         <div className="form-row" style={{ gap: 6 }}>
           <GroupingToggle value={grouping} onChange={setGrouping} />
-          {grouping === 'role' && <label className="inline">
-            Prestation
-            <select className="field boxed" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)}>
-              <option value="">Toutes</option>
-              {phases.map((ph) => (
-                <optgroup key={ph.id} label={ph.name}>
-                  {prestations
-                    .filter((p) => p.phase_id === ph.id)
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>}
           {editable && (
             <button type="button" className="btn primary small" disabled={pendingCount === 0} onClick={() => setAutoOpen(true)}>
               Répartition auto{pendingCount ? ` (${pendingCount})` : ''}
@@ -674,12 +651,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           )}
         </div>
       </div>
-      {filter && (
-        <div className="notice ok">
-          Filtre « {label} »
-          <Hint rules={['Les cellules ne montrent que la part de cette prestation.', 'Toute retouche lui est imputée.']} />
-        </div>
-      )}
 
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
         <table className={`cal${grouping === 'prestation' ? ' by-presta' : ''}`}>

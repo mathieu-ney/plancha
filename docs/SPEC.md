@@ -156,8 +156,8 @@ Le bouton **Réinitialiser** de l'écran Plan de charge efface la charge planifi
 
 Les charges planifiées peuvent être retouchées jour par jour dans le calendrier du Plan de charge (version en brouillon). Chaque jour de charge planifiée étant rattaché à une prestation, une retouche est imputée ainsi :
 
-- **Filtre « Prestation : Toutes »** (par défaut) — chaque quart de jour **ajouté** va à la prestation de la phase qui a le plus grand **manque** pour ce rôle (ligne de charge − jours planifiés) ; chaque quart de jour **retiré** est pris sur celle qui a le plus grand **excédent**, à défaut sur la plus grosse part du jour. À égalité : la première prestation de la phase.
-- **Filtre sur une prestation** — les cellules n'affichent que la part de cette prestation, et toute retouche lui est imputée.
+- **Regroupement par rôle** (par défaut) — chaque quart de jour **ajouté** va à la prestation de la phase qui a le plus grand **manque** pour ce rôle (ligne de charge − jours planifiés) ; chaque quart de jour **retiré** est pris sur celle qui a le plus grand **excédent**, à défaut sur la plus grosse part du jour. À égalité : la première prestation de la phase.
+- **Regroupement par prestation** — chaque ligne n'affiche que la part de sa prestation, et toute retouche lui est imputée.
 - L'info-bulle d'une cellule montre sa ventilation par prestation et la dernière imputation (ex. « +0,25 → Lot 2 »).
 - Les **lignes de charge ne sont pas modifiées** par une retouche. Quand les jours planifiés d'un couple prestation × rôle diffèrent de sa ligne de charge, le Tableau le signale sur la cellule (ligne de charge et planifié au jour), et la phase × rôle porte l'état « retouché à la main ».
 
