@@ -8,8 +8,8 @@ import type { GridClipboard, GridSelection } from './gridSelection'
 type Preview = Awaited<ReturnType<GridClipboard['previewRepeat']>>
 
 /**
- * Barre de sélection fixe en bas du calendrier (SPEC §4.6) : somme, nombre de
- * cellules, moyenne ; « Répéter… jusqu'au » quand la sélection couvre des
+ * Barre de sélection fixe en bas du calendrier (SPEC §4.6) : somme et rappel
+ * « Échap sortir » ; « Répéter… jusqu'au » quand la sélection couvre des
  * semaines entières, avec un aperçu avant validation.
  */
 export function SelectionBar({
@@ -26,7 +26,7 @@ export function SelectionBar({
   const [until, setUntil] = useState<IsoDate | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [busy, setBusy] = useState(false)
-  const { sum, count, mean } = clip.stats
+  const { sum, count } = clip.stats
   const m = sel.marquee
   const box =
     m && (Math.abs(m.x1 - m.x0) > 4 || Math.abs(m.y1 - m.y0) > 4)
@@ -53,9 +53,9 @@ export function SelectionBar({
     <div className="selection-bar" role="status">
       {box}
       <span>
-        Somme <strong>{fmtNum(sum)} j</strong> · {count} cellule{count > 1 ? 's' : ''} · moyenne {fmtNum(Math.round(mean * 100) / 100)} j
+        Somme <strong>{fmtNum(sum)} j</strong>
       </span>
-      <span className="muted small">Ctrl + A toute la ligne · Ctrl + C copier · Ctrl + V coller · Ctrl + Z annuler{clip.undoCount ? ` (${clip.undoCount})` : ''} · Échap vider</span>
+      <span className="muted small">Échap sortir</span>
       {clip.canRepeat &&
         (until === null ? (
           <button type="button" className="btn small" onClick={() => setUntil(defaultUntil)}>
