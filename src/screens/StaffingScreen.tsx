@@ -32,7 +32,7 @@ import { StaffingDetail, type DetailTarget } from './StaffingDetail'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
 import { parseNum, showToast } from '../ui/actions'
-import { CalendarHead, CalendarNav, GroupingToggle } from '../ui/calendar'
+import { CalendarHead, GroupingToggle } from '../ui/calendar'
 import { Hint } from '../ui/components'
 import {
   dayClass as dayClassOf,
@@ -42,6 +42,7 @@ import {
   useCalendarWindow,
   useFitWeeks,
   useGrouping,
+  useWeekArrowKeys,
 } from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
 import { Modal } from '../ui/modal'
@@ -435,6 +436,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   }
   const colKeys = scale === 'day' ? days : (buckets?.periods.map((p) => p.key) ?? [])
   const sel = useGridSelection(rowKeys, colKeys)
+  useWeekArrowKeys(start, setStart, scale === 'day' && sel.cells().length === 0)
   useFitWeeks(sel.wrapRef, setWeeks)
   const dayValue = (row: string, d: IsoDate) => {
     const { kind, id, scope } = parseRowKey(row)
@@ -681,7 +683,12 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                   className={`${cls}${cellSel(rowKey, d)}`}
                   title={tip}
                   {...cellEvents(rowKey, d)}
-                  onDoubleClick={() => editable && !blocked && setEditing(`${rowKey}|${d}`)}
+                  onClick={(e) => {
+                    // Simple clic sur une seule cellule : saisie directe (Maj, Ctrl et le glisser gardent la sélection).
+                    if (e.shiftKey || e.ctrlKey || e.metaKey || sel.cells().length !== 1 || !editable || blocked) return
+                    setEditInit(undefined)
+                    setEditing(`${rowKey}|${d}`)
+                  }}
                   onContextMenu={past && !holidays.has(d) ? (e) => openPersonMenu(e, m, d) : undefined}
                 >
                   {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
@@ -986,9 +993,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       )}
 
       <div className="cal-toolbar">
-        {scale === 'day' ? (
-          <CalendarNav start={start} setStart={setStart} days={days} arrowKeys={sel.cells().length === 0} />
-        ) : (
+        {scale !== 'day' && (
           <span className="muted">Lecture seule : totaux de jours par {scale === 'phase' ? 'phase' : scale}. Cliquer une colonne l'ouvre au jour.</span>
         )}
         <div className="form-row" style={{ gap: 6 }}>

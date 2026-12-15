@@ -25,7 +25,7 @@ import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
 import type { VersionContent } from '../domain/planTable'
 import { isEditable } from '../domain/versionLock'
 import { act, confirmAction, parseNum, showToast } from '../ui/actions'
-import { CalendarHead, CalendarNav, GroupingToggle } from '../ui/calendar'
+import { CalendarHead, GroupingToggle } from '../ui/calendar'
 import {
   dayClass as dayClassOf,
   defaultRepeatUntil,
@@ -34,6 +34,7 @@ import {
   useCalendarWindow,
   useFitWeeks,
   useGrouping,
+  useWeekArrowKeys,
 } from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
 import { StatusPill } from '../ui/statusPill'
@@ -354,6 +355,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
   }
   const sel = useGridSelection(rowKeys, days)
+  useWeekArrowKeys(start, setStart, sel.cells().length === 0)
   useFitWeeks(sel.wrapRef, setWeeks)
   const cellValue = (resId: string, d: IsoDate, scope: string | null = null) => {
     const parts = cells.get(`${resId}|${d}`)
@@ -534,7 +536,12 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
               className={`${cls}${cellSel(rowKey, d)}`}
               title={tip}
               {...cellEvents(rowKey, d)}
-              onDoubleClick={() => editable && !blocked && setEditing(`${rowKey}|${d}`)}
+              onClick={(e) => {
+                    // Simple clic sur une seule cellule : saisie directe (Maj, Ctrl et le glisser gardent la sélection).
+                    if (e.shiftKey || e.ctrlKey || e.metaKey || sel.cells().length !== 1 || !editable || blocked) return
+                    setEditInit(undefined)
+                    setEditing(`${rowKey}|${d}`)
+                  }}
             >
               {v > 0 ? (
                 fmtNum(v)
@@ -636,7 +643,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         />
       )}
       <div className="cal-toolbar">
-        <CalendarNav start={start} setStart={setStart} days={days} arrowKeys={sel.cells().length === 0} />
         <div className="form-row" style={{ gap: 6 }}>
           <GroupingToggle value={grouping} onChange={setGrouping} />
           {editable && (

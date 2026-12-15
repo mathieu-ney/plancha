@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEvent } from 'react'
+import type { MouseEvent } from 'react'
 /**
  * Éléments communs aux calendriers (Plan de charge, Staffing) : navigation par
  * semaines et en-têtes mois · phase · sprint · semaine · jalon · jour.
@@ -10,50 +10,6 @@ import { dayClass, weekNumber, type Grouping } from './calendarUtils'
 
 const MONTHS = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const DOW = ['', 'L', 'M', 'M', 'J', 'V']
-
-
-export function CalendarNav({
-  start,
-  setStart,
-  days,
-  arrowKeys = true,
-}: {
-  start: IsoDate
-  setStart: (d: IsoDate) => void
-  days: IsoDate[]
-  /** Flèches gauche / droite du clavier : semaine précédente / suivante (quand aucune cellule n'est sélectionnée). */
-  arrowKeys?: boolean
-}) {
-  const latest = useRef({ start, setStart })
-  latest.current = { start, setStart }
-  useEffect(() => {
-    if (!arrowKeys) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
-      const t = e.target as HTMLElement | null
-      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
-      if (document.querySelector('.modal-backdrop')) return
-      e.preventDefault()
-      // Appuis rapprochés (touche maintenue) : chacun compte, même avant le rendu suivant.
-      const next = addWeeks(latest.current.start, e.key === 'ArrowLeft' ? -1 : 1)
-      latest.current.start = next
-      latest.current.setStart(next)
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [arrowKeys])
-  return (
-    <div className="form-row" style={{ gap: 4 }}>
-      <button type="button" className="btn small" onClick={() => setStart(mondayOf(todayIso()))} title="Flèches du clavier : semaine précédente / suivante">
-        Aujourd'hui
-      </button>
-      <span className="muted">
-        {fmtShort(days[0])} → {fmtShort(days[days.length - 1])}
-      </span>
-    </div>
-  )
-}
 
 /** En-têtes d'un calendrier au jour : mois, phase, sprint, n° de semaine, jalons (dates clés), jour. */
 export function CalendarHead({
@@ -147,6 +103,23 @@ export function CalendarHead({
     )
   }
   const labelCell = (row?: NavRow) => <th className="sticky">{nav && row && arrow(row, 'prev')}</th>
+  // « Aujourd'hui » : grisé quand la semaine en cours est déjà affichée.
+  const thisWeek = mondayOf(todayIso())
+  const todayShown = days.length > 0 && mondayOf(days[0]) <= thisWeek && thisWeek <= days[days.length - 1]
+  const todayButton = nav && (
+    <button
+      type="button"
+      className="btn small cal-today"
+      disabled={todayShown}
+      title={todayShown ? "La semaine en cours est affichée" : "Revenir à la semaine en cours (flèches du clavier : semaine précédente / suivante)"}
+      onClick={(e) => {
+        e.stopPropagation()
+        nav.setStart(thisWeek)
+      }}
+    >
+      Aujourd'hui
+    </button>
+  )
   const endCell = (row?: NavRow) => (nav ? <th className="nav-end">{row && arrow(row, 'next')}</th> : null)
 
   return (
@@ -229,7 +202,10 @@ export function CalendarHead({
         {endCell()}
       </tr>
       <tr className="h-day">
-        {labelCell('day')}
+        <th className="sticky">
+          {todayButton}
+          {nav && arrow('day', 'prev')}
+        </th>
         {days.map((d) => {
           const kd = keyDates.filter((k) => k.date === d)
           return (

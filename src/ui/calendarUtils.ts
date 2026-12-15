@@ -1,6 +1,6 @@
 /** Outils communs aux calendriers (voir calendar.tsx). */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
-import { addDays, isoDow, isoWeek, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { addDays, addWeeks, isoDow, isoWeek, mondayOf, todayIso, type IsoDate } from '../domain/dates'
 
 /** Regroupement des lignes d'un calendrier (Plan de charge, Staffing). */
 export type Grouping = 'role' | 'prestation'
@@ -92,4 +92,30 @@ export function dayClass(d: IsoDate, holidays: Set<IsoDate>, today: IsoDate): st
 /** Date par défaut de « Répéter jusqu'au » : fin de la phase en cours, sinon 4 semaines plus tard. */
 export function defaultRepeatUntil(from: IsoDate, phases: { start_date: IsoDate; end_date: IsoDate }[]): IsoDate {
   return phases.find((p) => p.start_date <= from && from <= p.end_date)?.end_date ?? addDays(from, 28)
+}
+
+/**
+ * Flèches gauche / droite du clavier : semaine précédente / suivante, quand
+ * `enabled` (aucune cellule sélectionnée, aucun champ en saisie).
+ */
+export function useWeekArrowKeys(start: IsoDate, setStart: (d: IsoDate) => void, enabled = true) {
+  const latest = useRef({ start, setStart })
+  latest.current = { start, setStart }
+  useEffect(() => {
+    if (!enabled) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
+      if (document.querySelector('.modal-backdrop')) return
+      e.preventDefault()
+      // Appuis rapprochés (touche maintenue) : chacun compte, même avant le rendu suivant.
+      const next = addWeeks(latest.current.start, e.key === 'ArrowLeft' ? -1 : 1)
+      latest.current.start = next
+      latest.current.setStart(next)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [enabled])
 }

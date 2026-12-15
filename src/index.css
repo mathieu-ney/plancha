@@ -852,3 +852,7 @@ table.cal.agg thead tr.h-period th.today { box-shadow: inset 0 -2px 0 var(--acce
 table.cal thead.no-sprint tr.h-week th { top: 40px; }
 table.cal thead.no-sprint tr.h-kd th { top: 60px; }
 table.cal thead.no-sprint tr.h-day th { top: 80px; }
+
+/* « Aujourd'hui » dans la case de libellé de la ligne des jours */
+table.cal thead tr.h-day th.sticky .cal-today { font-size: 12px; }
+table.cal thead tr.h-day th.sticky .cal-today:disabled { opacity: .45; cursor: default; }
