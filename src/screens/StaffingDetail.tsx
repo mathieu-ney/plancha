@@ -105,7 +105,7 @@ export function StaffingDetail(p: Props) {
   }, [p.wrapRef, isDay, cols.length])
   /** Largeur imposée à la colonne i (0 : libellés), pour tomber sous la grille. */
   const widthOf = (i: number) => {
-    const w = box?.cols.length === cols.length + 1 ? box.cols[i] : undefined
+    const w = box && box.cols.length >= cols.length + 1 ? box.cols[i] : undefined
     return w ? { minWidth: w, maxWidth: w, width: w, boxSizing: 'border-box' as const } : undefined
   }
   useEffect(() => {

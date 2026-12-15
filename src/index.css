@@ -285,11 +285,12 @@ table.cal { border-collapse: separate; border-spacing: 2px; font-size: 11px; }
 table.cal th, table.cal td { padding: 0; text-align: center; }
 table.cal thead th { position: sticky; z-index: 2; background: var(--surface); font-weight: 500; color: var(--text-2); }
 table.cal thead tr.h-month th { top: 0; height: 18px; font-weight: 600; font-size: 11px; color: var(--text); text-align: left; padding-left: 4px; }
-table.cal thead tr.h-week th { top: 20px; height: 18px; }
-table.cal thead tr.h-phase th { top: 40px; height: 18px; }
-table.cal thead tr.h-kd th { top: 60px; height: 18px; position: sticky; overflow: visible; padding: 0; text-align: left; }
-table.cal thead tr.h-week th.on { background: #f1f2f5; color: var(--text-ink); border-radius: 4px; padding: 0 6px; font-size: 11px; font-weight: 500; text-align: left; overflow: hidden; white-space: nowrap; max-width: 0; text-overflow: ellipsis; }
-table.cal thead tr.h-day th { top: 80px; height: 30px; width: 32px; min-width: 32px; line-height: 13px; position: sticky; font-size: 12px; font-weight: 600; color: var(--text); border-radius: 4px; }
+table.cal thead tr.h-phase th { top: 20px; height: 18px; }
+table.cal thead tr.h-sprint th { top: 40px; height: 18px; }
+table.cal thead tr.h-week th { top: 60px; height: 18px; }
+table.cal thead tr.h-kd th { top: 80px; height: 18px; position: sticky; overflow: visible; padding: 0; text-align: left; }
+table.cal thead tr.h-week th.on, table.cal thead tr.h-sprint th.on { background: #f1f2f5; color: var(--text-ink); border-radius: 4px; padding: 0 6px; font-size: 11px; font-weight: 500; text-align: left; overflow: hidden; white-space: nowrap; max-width: 0; text-overflow: ellipsis; }
+table.cal thead tr.h-day th { top: 100px; height: 30px; width: 32px; min-width: 32px; line-height: 13px; position: sticky; font-size: 12px; font-weight: 600; color: var(--text); border-radius: 4px; }
 table.cal thead tr.h-phase th.on { background: #e8e6fb; color: var(--accent-ink); border-radius: 4px; padding: 0 6px; overflow: hidden; white-space: nowrap; max-width: 0; text-overflow: ellipsis; text-align: left; }
 table.cal thead tr.h-kd .kf { position: absolute; left: 9px; top: 1px; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 16px; padding: 0 7px 0 4px; border-radius: 8px; background: #2b2e38; color: #fff; font-size: 10px; font-weight: 600; white-space: nowrap; }
 table.cal thead tr.h-kd .kf i { width: 7px; height: 7px; background: #fff; transform: rotate(45deg); }
@@ -757,9 +758,7 @@ table.cal td.sel.sel-r { --sr: inset -2px 0 0 var(--accent); }
 /* En-têtes cliquables : mois, semaine, sprint, phase */
 table.cal thead th.selectable { cursor: pointer; }
 table.cal thead tr.h-month th.selectable:hover { color: var(--accent); }
-table.cal thead tr.h-week th.on.selectable:hover, table.cal thead tr.h-phase th.on.selectable:hover { box-shadow: inset 0 0 0 1px var(--accent); }
-table.cal thead .sprint-link.selectable { cursor: pointer; border-radius: 3px; }
-table.cal thead .sprint-link.selectable:hover { color: var(--accent); text-decoration: underline; }
+table.cal thead tr.h-week th.on.selectable:hover, table.cal thead tr.h-sprint th.on.selectable:hover, table.cal thead tr.h-phase th.on.selectable:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .unit-row { gap: 8px; margin: 0 0 8px; font-size: 12px; }
 /* Aide « ? » au survol */
 .hint { position: relative; display: inline-flex; vertical-align: middle; }
@@ -828,3 +827,28 @@ table.cal.detail-table tr.detail-total th.sticky { font-weight: 650; }
 table.cal.detail-table tr.detail-total th.sticky, table.cal.detail-table tr.detail-total td { box-shadow: 0 -2px 0 -1px var(--border-strong); }
 table.cal.detail-table tr.detail-total td.over { box-shadow: inset 0 0 0 1.5px #ea580c; }
 .detail-name { display: inline-block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+
+/* Calendriers : flèches de navigation au bout des lignes d'en-tête (mois, semaine · sprint, phase, jour) */
+table.cal thead th.sticky { overflow: visible; }
+.cal-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; padding: 0; border: 0;
+  border-radius: 4px; background: none; color: var(--text-3); font: inherit; font-size: 13px; font-weight: 500; line-height: 16px; cursor: pointer;
+  opacity: .6; transition: opacity .12s, background-color .12s, color .12s;
+}
+table.cal thead th.sticky .cal-nav { right: 4px; }
+table.cal thead th.nav-end { position: sticky; min-width: 20px; width: 20px; }
+table.cal thead th.nav-end .cal-nav { left: 2px; }
+.cal-nav:hover:not(:disabled), .cal-nav:focus-visible { opacity: 1; background: var(--accent-soft); color: var(--accent-ink); }
+.cal-nav:disabled { opacity: .2; cursor: default; }
+
+/* En-tête collant opaque : les interstices entre cases (et la marge au-dessus) restent blancs au défilement */
+table.cal thead th { box-shadow: 0 0 0 2px var(--surface); }
+table.cal thead tr:first-child th { box-shadow: 0 0 0 2px var(--surface), 0 -8px 0 2px var(--surface); }
+table.cal .h-day th.kd { box-shadow: inset 0 2px 0 #2b2e38, 0 0 0 2px var(--surface); }
+table.cal thead tr.h-week th.on.selectable:hover, table.cal thead tr.h-sprint th.on.selectable:hover, table.cal thead tr.h-phase th.on.selectable:hover { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px var(--surface); }
+table.cal.agg thead tr.h-period th.today { box-shadow: inset 0 -2px 0 var(--accent), 0 0 0 2px var(--surface); }
+
+/* Projet sans sprint : la ligne des sprints est masquée, les lignes suivantes remontent */
+table.cal thead.no-sprint tr.h-week th { top: 40px; }
+table.cal thead.no-sprint tr.h-kd th { top: 60px; }
+table.cal thead.no-sprint tr.h-day th { top: 80px; }

@@ -654,7 +654,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
 
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
         <table className={`cal${grouping === 'prestation' ? ' by-presta' : ''}`}>
-          <CalendarHead days={days} settings={settings} holidays={holidays} today={today} onDayClick={(d, e) => sel.selectCol(d, e)}
+          <CalendarHead days={days} settings={settings} holidays={holidays} today={today} nav={{ start, setStart }} onDayClick={(d, e) => sel.selectCol(d, e)}
             onRangeClick={(period, e) => sel.selectCols(period, e)}
           />
           <tbody>
