@@ -148,15 +148,16 @@ function Workspace() {
           </>
         ) : (
           <>
-            <nav className="nav">
-              <a href="#/" className={section !== 'referentiel' ? 'active' : ''}>
+            {/* Hors projet : Projets et Référentiel restent à droite, à la même place que dans un projet. */}
+            <span className="spacer" />
+            <nav className="nav secondary">
+              <a href="#/" className={section !== 'referentiel' ? 'active' : ''} aria-current={section !== 'referentiel' ? 'page' : undefined}>
                 Projets
               </a>
-              <a href="#/referentiel" className={section === 'referentiel' ? 'active' : ''}>
+              <a href="#/referentiel" className={section === 'referentiel' ? 'active' : ''} aria-current={section === 'referentiel' ? 'page' : undefined}>
                 Référentiel
               </a>
             </nav>
-            <span className="spacer" />
           </>
         )}
         {import.meta.env.DEV && (
