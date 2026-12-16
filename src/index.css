@@ -280,10 +280,10 @@ table.plan-grid tr.has-gap > td { padding-bottom: 15px; }
 
 /* ───────── Calendrier (variante A) ───────── */
 .cal-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.cal-wrap { overflow: auto; max-height: calc(100vh - 200px - var(--detail-h, 0px)); padding: 6px 6px 8px; }
+.cal-wrap { position: relative; overflow: auto; max-height: calc(100vh - 200px - var(--detail-h, 0px)); padding: 6px 6px 8px; }
 table.cal { border-collapse: separate; border-spacing: 2px; font-size: 11px; }
 table.cal th, table.cal td { padding: 0; text-align: center; }
-table.cal thead th { position: sticky; z-index: 2; background: var(--surface); font-weight: 500; color: var(--text-2); }
+table.cal thead th { position: sticky; z-index: 5; background: var(--surface); font-weight: 500; color: var(--text-2); }
 table.cal thead tr.h-month th { top: 0; height: 18px; font-weight: 600; font-size: 11px; color: var(--text); text-align: left; padding-left: 4px; }
 table.cal thead tr.h-phase th { top: 20px; height: 18px; }
 table.cal thead tr.h-sprint th { top: 40px; height: 18px; }
@@ -303,7 +303,7 @@ table.cal th.sticky {
   position: sticky; left: 0; z-index: 3; background: var(--surface); text-align: left; padding: 0 8px;
   min-width: 340px; max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px;
 }
-table.cal thead th.sticky { z-index: 4; font-size: 10px; color: var(--text-3); font-weight: 500; }
+table.cal thead th.sticky { z-index: 7; font-size: 10px; color: var(--text-3); font-weight: 500; }
 table.cal .week-start { box-shadow: -3px 0 0 -2px var(--border-strong); }
 table.cal td.holiday, table.cal th.holiday {
   background: repeating-linear-gradient(135deg, #c9ccd4 0 3px, #eeeff2 3px 7px) !important; color: var(--text-3); border-radius: 4px;
@@ -344,7 +344,6 @@ table.cal td.cell.absent .leave { font-weight: 700; }
 .rate-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 10px; }
 table.cal td.cell.empty .dot { display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: #c9ccd4; color: transparent; overflow: hidden; vertical-align: middle; line-height: 0; }
 table.cal td.past:not(.holiday) { opacity: .72; }
-table.cal td.today { box-shadow: inset 2px 0 0 var(--accent); }
 .cell-input { width: 32px; height: 26px; border: 2px solid var(--accent); border-radius: 4px; text-align: center; font: inherit; font-weight: 600; padding: 0; }
 .legend { display: flex; gap: 14px; align-items: center; font-size: 11px; color: var(--text-2); flex-wrap: wrap; }
 .legend .sw { display: inline-block; width: 22px; height: 16px; border-radius: 4px; vertical-align: -4px; margin-right: 4px; }
@@ -370,7 +369,7 @@ table.cal td.cell.todo:empty { background: none; box-shadow: none; outline: none
 table.cal td.cell.elsewhere { background-image: linear-gradient(225deg, #f59e0b 0 5px, transparent 5px); }
 table.cal td.cell.over { box-shadow: inset 0 0 0 1.5px #ea580c; color: var(--warn); font-weight: 700; }
 .elsewhere-tag { border: 0; cursor: pointer; font-family: inherit; margin-left: 6px; font-size: 10px; color: var(--text-2); background: var(--surface-2); border-radius: 8px; padding: 1px 6px; font-weight: 500; }
-table.cal.agg thead tr.h-period th { position: sticky; top: 0; z-index: 2; background: var(--surface); height: 40px; min-width: 74px; padding: 2px 6px; cursor: pointer; border-left: 1px solid var(--border); }
+table.cal.agg thead tr.h-period th { position: sticky; top: 0; z-index: 5; background: var(--surface); height: 40px; min-width: 74px; padding: 2px 6px; cursor: pointer; border-left: 1px solid var(--border); }
 table.cal.agg thead tr.h-period th:hover { background: var(--accent-soft); }
 table.cal.agg thead tr.h-period th.today { box-shadow: inset 0 -2px 0 var(--accent); }
 table.cal.agg thead tr.h-period th.sticky { cursor: default; }
@@ -701,7 +700,7 @@ table.cal td.role-week .peq { margin-left: 6px; color: var(--ok); font-weight: 7
 table.cal td.role-week.bad { background: var(--warn-soft); }
 table.cal td.role-week.bad .dv.dn { background: #ffe0cc; color: var(--warn-ink); }
 table.cal td.role-week.bad .dv.up { background: var(--accent-soft); color: var(--accent-ink); }
-table.cal thead tr.h-kd th.has-kf { z-index: 3; }
+table.cal thead tr.h-kd th.has-kf { z-index: 6; }
 table.cal thead tr.h-kd .kf.end { left: auto; right: 9px; flex-direction: row-reverse; padding: 0 4px 0 7px; }
 /* Calendriers : rôles repliables */
 .role-head .role-fold {
@@ -783,7 +782,6 @@ table.cal td.cell.actual.suggested { font-style: italic; opacity: .55; }
 table.cal td.cell.unchecked { background-image: linear-gradient(rgb(245 158 11 / 10%), rgb(245 158 11 / 10%)); }
 table.cal td.cell.unchecked.differs { background-image: linear-gradient(45deg, #2563eb 0 5px, transparent 5px), linear-gradient(rgb(245 158 11 / 10%), rgb(245 158 11 / 10%)); }
 table.cal td.cell.differs { background-image: linear-gradient(45deg, #2563eb 0 5px, transparent 5px); }
-table.cal td.frontier { box-shadow: inset 2px 0 0 var(--accent); }
 table.cal tr.actual-row th.sticky { background: var(--bg); font-size: 13px; padding-left: 8px; }
 table.cal tr.actual-row th.sticky .role-head { display: flex; align-items: center; gap: 6px; }
 table.cal tr.actual-row th.sticky .muted { font-size: 11px; font-weight: 400; }
@@ -854,7 +852,10 @@ table.cal thead.no-sprint tr.h-kd th { top: 60px; }
 table.cal thead.no-sprint tr.h-day th { top: 80px; }
 
 /* « Aujourd'hui » dans la case de libellé de la ligne des jours */
-table.cal thead tr.h-day th.sticky .cal-today { font-size: 12px; }
+table.cal thead tr.h-day th.sticky .cal-today {
+  position: absolute; right: 26px; top: 50%; transform: translateY(-50%);
+  height: 20px; padding: 0 7px; border-radius: 5px; font-size: 11px; font-weight: 500; line-height: 18px;
+}
 table.cal thead tr.h-day th.sticky .cal-today:disabled { opacity: .45; cursor: default; }
 
 /* Staffing : « Réalisé vérifié jusqu'au » — bouton compact et son menu */
@@ -873,3 +874,19 @@ table.cal thead tr.h-day th.sticky .cal-today:disabled { opacity: .45; cursor: d
 .actual-check-menu button:hover:not(:disabled), .actual-check-menu button:focus-visible { background: var(--surface-2); outline: none; }
 .actual-check-menu button:disabled { opacity: .45; cursor: default; }
 .actual-check-menu p { margin: 6px 2px 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: 11px; line-height: 1.45; }
+
+/* Repères verticaux du calendrier au jour (aujourd'hui, début du staffing) : un trait continu et opaque,
+   posé par-dessus le corps du tableau, sous l'en-tête et la colonne des libellés qui restent collés. */
+.cal-line { position: absolute; width: 2px; z-index: 1; pointer-events: none; }
+.cal-line.today { background: var(--accent); }
+.cal-line.frontier { background: var(--frontier-line, #8a8f9c); }
+/* Le corps du tableau ne hachure plus ses cellules fériées : la colonne continue s'en charge. */
+table.cal tbody td.cell.holiday { background: none !important; }
+.cal-line.holiday { background: repeating-linear-gradient(135deg, #c9ccd4 0 3px, #eeeff2 3px 7px); border-radius: 4px; }
+/* Libellés des cellules de semaine (lignes de rôle, ligne « Réalisé ») : au-dessus des repères
+   (colonne fériée, traits), sur une pastille de la couleur de la ligne. L'en-tête reste devant (z-index 5+). */
+table.cal td.role-week > span, table.cal td.actual-week > span { position: relative; z-index: 2; border-radius: 4px; }
+table.cal td.role-week > .pv, table.cal td.role-week > .peq, table.cal td.actual-week > span { background: inherit; padding: 0 3px; }
+table.cal td.role-week > .pv:first-child, table.cal td.actual-week > span:first-child { margin-left: -3px; }
+table.cal td.role-week > .peq { margin-left: 3px; }
+table.cal td.actual-week.future > span { background: var(--surface); }

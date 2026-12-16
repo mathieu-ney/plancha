@@ -1,4 +1,5 @@
-import type { MouseEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { createPortal } from 'react-dom'
 /**
  * Éléments communs aux calendriers (Plan de charge, Staffing) : navigation par
  * semaines et en-têtes mois · phase · sprint · semaine · jalon · jour.
@@ -20,6 +21,7 @@ export function CalendarHead({
   onDayClick,
   onRangeClick,
   nav,
+  frontier,
 }: {
   days: IsoDate[]
   settings: ProjectSettings
@@ -27,12 +29,15 @@ export function CalendarHead({
   today: IsoDate
   /** Flèches de navigation au bout des lignes mois, phase, sprint, semaine et jour. */
   nav?: { start: IsoDate; setStart: (d: IsoDate) => void }
+  /** Début du staffing (lundi de la semaine en cours) : trait gris, en plus de celui d'aujourd'hui. */
+  frontier?: IsoDate
   /** Clic sur l'en-tête d'un jour : sélectionne la colonne. */
   onDayClick?: (d: IsoDate, e: MouseEvent) => void
   /** Clic sur un mois, une semaine, un sprint ou une phase : sélectionne ses jours affichés. */
   onRangeClick?: (period: IsoDate[], e: MouseEvent) => void
 }) {
   const { phases, sprints, keyDates } = settings
+  const lines = useDayLines(days, today, holidays, frontier)
   const segments = <T,>(key: (d: IsoDate) => T | undefined) => {
     const out: { value: T | undefined; span: number; days: IsoDate[] }[] = []
     for (const d of days) {
@@ -123,7 +128,7 @@ export function CalendarHead({
   const endCell = (row?: NavRow) => (nav ? <th className="nav-end">{row && arrow(row, 'next')}</th> : null)
 
   return (
-    <thead className={sprints.length ? undefined : 'no-sprint'}>
+    <thead ref={lines.ref} className={sprints.length ? undefined : 'no-sprint'}>
       <tr className="h-month">
         {labelCell('month')}
         {segments((d) => d.slice(0, 7)).map((s, i) => {
@@ -222,6 +227,7 @@ export function CalendarHead({
         })}
         {endCell('day')}
       </tr>
+      {lines.portal}
     </thead>
   )
 }
@@ -238,4 +244,61 @@ export function GroupingToggle({ value, onChange }: { value: Grouping; onChange:
       </button>
     </div>
   )
+}
+
+/**
+ * Traits verticaux continus à gauche des colonnes d'aujourd'hui et du début du staffing,
+ * posés dans le conteneur défilant (.cal-wrap) par-dessus le corps du tableau : ni trous
+ * entre les lignes, ni teinte changeante sur les cellules estompées.
+ */
+function useDayLines(days: IsoDate[], today: IsoDate, holidays: Set<IsoDate>, frontier?: IsoDate) {
+  const ref = useRef<HTMLTableSectionElement>(null)
+  const [host, setHost] = useState<HTMLElement | null>(null)
+  const [pos, setPos] = useState<{ cls: string; x: number; w?: number }[]>([])
+  const [box, setBox] = useState({ top: 0, height: 0 })
+  useLayoutEffect(() => {
+    const thead = ref.current
+    const table = thead?.closest('table')
+    const wrap = thead?.closest<HTMLElement>('.cal-wrap')
+    if (!thead || !table || !wrap) return
+    setHost(wrap)
+    const marks = [
+      { cls: 'today', d: today },
+      ...(frontier && frontier !== today ? [{ cls: 'frontier', d: frontier }] : []),
+    ]
+    const measure = () => {
+      // Bordure exacte (clientLeft/clientTop sont arrondis à l'entier).
+      const cs = getComputedStyle(wrap)
+      const bl = parseFloat(cs.borderLeftWidth) || 0
+      const bt = parseFloat(cs.borderTopWidth) || 0
+      const w = wrap.getBoundingClientRect()
+      const heads = [...thead.querySelectorAll<HTMLElement>('tr.h-day th:not(.sticky):not(.nav-end)')]
+      // Positions dans la zone de remplissage du conteneur (bordure exclue).
+      const x = (th: HTMLElement) => th.getBoundingClientRect().left - w.left - bl + wrap.scrollLeft
+      setPos([
+        // Jours fériés : une colonne hachurée d'un seul tenant, sous les traits.
+        ...days.flatMap((d, i) =>
+          holidays.has(d) && heads[i] ? [{ cls: `holiday h-${d}`, x: x(heads[i]), w: heads[i].getBoundingClientRect().width }] : [],
+        ),
+        ...marks.flatMap(({ cls, d }) => {
+          const th = heads[days.indexOf(d)]
+          return th ? [{ cls, x: x(th) - 2 }] : []
+        }),
+      ])
+      const h = thead.getBoundingClientRect()
+      const t = table.getBoundingClientRect()
+      setBox({ top: h.bottom - w.top - bt + wrap.scrollTop, height: t.bottom - h.bottom })
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(table)
+    return () => ro.disconnect()
+  }, [days, today, holidays, frontier])
+  const portal =
+    host &&
+    createPortal(
+      pos.map((p) => <div key={p.cls} className={`cal-line ${p.cls}`} style={p.w ? { left: p.x, width: p.w, top: box.top - 2, height: box.height + 2 } : { left: p.x, top: box.top, height: box.height }} />),
+      host,
+    )
+  return { ref, portal }
 }
