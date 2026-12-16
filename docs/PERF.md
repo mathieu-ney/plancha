@@ -12,7 +12,7 @@ Objectif : une utilisation très rapide des calendriers du **Plan de charge** et
 
 ## Plan d'action (avant l'hébergement)
 
-Un lot à la fois, présenté avec les mesures avant / après. Aucun changement de comportement, hors vitesse.
+Un lot à la fois, présenté avec les mesures avant / après. Aucun changement de comportement, hors vitesse. **Spécifications détaillées de chaque lot, diagnostic et règles communes : [PERF-LOTS.md](PERF-LOTS.md).**
 
 | Lot | Contenu | État |
 |---|---|---|
