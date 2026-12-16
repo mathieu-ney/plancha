@@ -47,7 +47,7 @@ export function CalendarHead({
   onRangeClick?: (period: IsoDate[], e: MouseEvent) => void
 }) {
   const { phases, sprints, keyDates } = settings
-  const phaseStart = new Map(phases.map((p) => [p.start_date, p.name]))
+  const phaseStart = new Map(phases.map((p, i) => [p.start_date, { name: p.name, color: phaseColor(i) }]))
   const lines = useDayLines(days, holidays, [
     ...phases.map((p, i) => ({ cls: 'phase', d: p.start_date, color: phaseColor(i) })),
     ...keyDates.map((k) => ({ cls: 'milestone', d: k.date })),
@@ -241,7 +241,7 @@ export function CalendarHead({
                 fmtShort(d),
                 d === today ? "aujourd'hui" : '',
                 holidays.has(d) ? 'férié' : '',
-                ph ? `début de la phase ${ph}` : '',
+                ph ? `début de la phase ${ph.name}` : '',
                 d === checkedUntil ? 'réalisé vérifié jusqu’à ce jour' : '',
                 ...kd.map((k) => `⚑ ${k.label}`),
               ]
@@ -249,6 +249,8 @@ export function CalendarHead({
                 .join(' · ')}
               onClick={onDayClick ? (e) => onDayClick(d, e) : undefined}
             >
+              {/* Début de phase : le trait remonte jusqu'au bandeau de la phase. */}
+              {ph && <i className="ph-line" style={{ background: ph.color }} />}
               <span className="dow">{DOW[isoDow(d)]}</span>
               {Number(d.slice(8))}
             </th>

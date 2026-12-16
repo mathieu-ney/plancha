@@ -893,6 +893,10 @@ table.cal thead tr.h-day th.sticky .cal-today:disabled { opacity: .45; cursor: d
 .cal-line.milestone { background: var(--mark-milestone); }
 .cal-line.phase { background: var(--mark-phase); }
 .cal-line.checked { background: var(--mark-checked); }
+/* Début de phase : prolongement du trait dans l'en-tête, du bas de la case du jour au haut du bandeau
+   de phase (80 px plus haut, 60 sans ligne des sprints). Dessiné par la case du jour, au-dessus des lignes d'en-tête précédentes. */
+table.cal thead tr.h-day th .ph-line { position: absolute; left: -2px; width: 2px; top: -80px; bottom: -2px; pointer-events: none; }
+table.cal thead.no-sprint tr.h-day th .ph-line { top: -60px; }
 /* Légende des repères : un trait vertical de la couleur du repère */
 .legend .mk { display: inline-block; width: 3px; height: 14px; border-radius: 2px; vertical-align: -3px; margin: 0 5px 0 2px; }
 .legend .mk.today { background: var(--mark-today); }
