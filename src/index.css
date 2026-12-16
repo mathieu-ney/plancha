@@ -897,6 +897,14 @@ table.cal thead tr.h-day th.sticky .cal-today:disabled { opacity: .45; cursor: d
    de phase (80 px plus haut, 60 sans ligne des sprints). Dessiné par la case du jour, au-dessus des lignes d'en-tête précédentes. */
 table.cal thead tr.h-day th .ph-line { position: absolute; left: -2px; width: 2px; top: -80px; bottom: -2px; pointer-events: none; }
 table.cal thead.no-sprint tr.h-day th .ph-line { top: -60px; }
+/* Réalisé vérifié, début du staffing, aujourd'hui : prolongement du trait jusqu'en haut de la ligne des jours. */
+table.cal thead tr.h-day th .hd-line { position: absolute; left: -2px; width: 2px; top: -2px; bottom: -2px; pointer-events: none; }
+table.cal thead tr.h-day th .hd-line.after { left: auto; right: -2px; }
+/* Le trait du dernier jour vérifié déborde sur la droite : sa case passe devant le liseré de la suivante. */
+table.cal thead tr.h-day th.checked-end { z-index: 6; }
+table.cal thead tr.h-day th .hd-line.checked { background: var(--mark-checked); }
+table.cal thead tr.h-day th .hd-line.frontier { background: var(--frontier-line, #8a8f9c); }
+table.cal thead tr.h-day th .hd-line.today { background: var(--mark-today); }
 /* Jalon : prolongement du trait jusqu'au drapeau, sur la ligne juste au-dessus des jours. */
 table.cal thead tr.h-day th .kd-line { position: absolute; left: -2px; width: 2px; top: -19px; bottom: -2px; background: var(--mark-milestone); pointer-events: none; }
 /* Légende des repères : un trait vertical de la couleur du repère */

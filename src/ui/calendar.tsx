@@ -253,6 +253,10 @@ export function CalendarHead({
               {ph && <i className="ph-line" style={{ background: ph.color }} />}
               {/* Jalon : le trait remonte jusqu'à son étiquette, accrochée comme un drapeau. */}
               {kd.length > 0 && <i className="kd-line" />}
+              {/* Les autres traits remontent jusqu'en haut de la ligne des jours. */}
+              {d === checkedUntil && <i className="hd-line checked after" />}
+              {frontier && d === frontier && d !== today && <i className="hd-line frontier" />}
+              {d === today && <i className="hd-line today" />}
               <span className="dow">{DOW[isoDow(d)]}</span>
               {Number(d.slice(8))}
             </th>
