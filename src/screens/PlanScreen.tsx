@@ -28,6 +28,7 @@ import {
   type ProjectSettings,
 } from '../data'
 import { fmtShort, todayIso } from '../domain/dates'
+import { fmtNum, fmtPct } from '../domain/format'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { daysToFte, fteToDays } from '../domain/fte'
 import { cjmAt } from '../domain/valuation'
@@ -39,11 +40,9 @@ import { Field, Hint, IconButton } from '../ui/components'
 import { useQuery } from '../ui/hooks'
 import { Modal } from '../ui/modal'
 
-const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)
 /** Rien sur la prestation dans la version : ni budget, ni charge, ni coût hors équipe. */
 const isEmpty = (row: PrestationRow | undefined) =>
   !row || (row.figures.budget === 0 && row.figures.days === 0 && row.extraCosts.every((e) => e.amount === 0))
-const fmtPct = (r: number | null) => (r === null ? '—' : `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(r * 100)} %`)
 
 const validDays = (v: string) => {
   if (v.trim() === '') return null
@@ -114,28 +113,47 @@ export function PlanScreen({ projectId }: { projectId: string }) {
     [compare?.id],
   )
 
-  if (!settings || !versions || !prestations || !overrides) return <div className="muted">Chargement…</div>
-
-  const holidays = holidaySet(settings.project.start_date, settings.project.end_date, overrides)
-  const input = {
-    phases: settings.phases,
-    prestations,
-    roles: settings.roles.map((r) => ({ id: r.role.id, code: r.role.code, cjm: r.cjm })),
-    holidays,
-  }
-  const table = content ? buildPlanTable(input, content) : undefined
-  const compareTable = compareContent ? buildPlanTable(input, compareContent) : undefined
-  const select = (v: PlanVersion) => setPicked({ project: projectId, id: v.id })
+  // Calculés une fois par chargement (et non à chaque rendu) : fériés, tableaux de la version et de la comparée.
+  const startDate = settings?.project.start_date
+  const endDate = settings?.project.end_date
+  const holidays = useMemo(
+    () => (startDate && endDate && overrides ? holidaySet(startDate, endDate, overrides) : undefined),
+    [startDate, endDate, overrides],
+  )
+  const input = useMemo(
+    () =>
+      settings && prestations && holidays
+        ? {
+            phases: settings.phases,
+            prestations,
+            roles: settings.roles.map((r) => ({ id: r.role.id, code: r.role.code, cjm: r.cjm })),
+            holidays,
+          }
+        : undefined,
+    [settings, prestations, holidays],
+  )
+  const table = useMemo(() => (input && content ? buildPlanTable(input, content) : undefined), [input, content])
+  const compareTable = useMemo(
+    () => (input && compareContent ? buildPlanTable(input, compareContent) : undefined),
+    [input, compareContent],
+  )
 
   // Jours planifiés par prestation × rôle, et état de répartition par phase × rôle (pour le Tableau).
-  const planned = new Map<string, number>()
-  if (cal) {
-    const roleOf = new Map(cal.resources.map((r) => [r.id, r.role_id]))
-    for (const l of cal.loads) {
-      const k = lineKey(l.prestation_id, roleOf.get(l.generic_resource_id) ?? '')
-      planned.set(k, (planned.get(k) ?? 0) + l.days)
+  const planned = useMemo(() => {
+    const m = new Map<string, number>()
+    if (cal) {
+      const roleOf = new Map(cal.resources.map((r) => [r.id, r.role_id]))
+      for (const l of cal.loads) {
+        const k = lineKey(l.prestation_id, roleOf.get(l.generic_resource_id) ?? '')
+        m.set(k, (m.get(k) ?? 0) + l.days)
+      }
     }
-  }
+    return m
+  }, [cal])
+
+  if (!settings || !versions || !prestations || !overrides || !holidays) return <div className="muted">Chargement…</div>
+
+  const select = (v: PlanVersion) => setPicked({ project: projectId, id: v.id })
 
   // Ligne 2, commune aux deux vues : vue, puis (dans chaque vue) regroupement et saisie ; écarts au bout.
   const viewToggle = (

@@ -27,11 +27,11 @@ import { isEditable } from '../domain/versionLock'
 import { act, confirmAction, parseNum, showToast } from '../ui/actions'
 import { CalendarHead, GroupingToggle, MarkLegend } from '../ui/calendar'
 import {
-  dayClass as dayClassOf,
   defaultRepeatUntil,
   fmtNum,
   parseRowKey,
   useCalendarWindow,
+  useDayInfo,
   useFitWeeks,
   useGrouping,
   useWeekArrowKeys,
@@ -61,6 +61,8 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const editable = isEditable(version.edit_state)
   const { project, phases } = settings
   const { setStart, days, today, start, setWeeks } = useCalendarWindow(project)
+  const dayInfo = useDayInfo(days, holidays, today)
+  const dayClass = dayInfo.dayClass
   const [grouping, setGrouping] = useGrouping()
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [editing, setEditing] = useState<string | null>(null)
@@ -180,38 +182,59 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   // Clés : rôle|lundi (regroupement par rôle) ou prestation|lundi (par prestation).
   const weekTotals = (data: PlanCalendarData) => {
     const roleOf = new Map(data.resources.map((r) => [r.id, r.role_id]))
-    const inWindow = new Set(days)
     const m = new Map<string, number>()
     for (const l of data.loads) {
-      if (!inWindow.has(l.date)) continue
-      const k = `${grouping === 'role' ? roleOf.get(l.generic_resource_id) : l.prestation_id}|${mondayOf(l.date)}`
+      // Seulement les jours de la fenêtre (leur lundi est déjà connu).
+      if (!dayInfo.has(l.date)) continue
+      const monday = dayInfo.mondayOf(l.date)
+      const k = `${grouping === 'role' ? roleOf.get(l.generic_resource_id) : l.prestation_id}|${monday}`
       m.set(k, (m.get(k) ?? 0) + l.days)
       // Par prestation, total de la phase aussi (clé phase|lundi).
       const ph = grouping === 'prestation' ? prestaById.get(l.prestation_id)?.phase_id : undefined
-      if (ph) m.set(`${ph}|${mondayOf(l.date)}`, (m.get(`${ph}|${mondayOf(l.date)}`) ?? 0) + l.days)
+      if (ph) m.set(`${ph}|${monday}`, (m.get(`${ph}|${monday}`) ?? 0) + l.days)
     }
     return m
   }
-  const roleWeek = weekTotals(cal)
-  const compareWeek = compare ? weekTotals(compare.cal) : undefined
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- weekTotals ne lit que les dépendances listées
+  const roleWeek = useMemo(() => weekTotals(cal), [cal, dayInfo, grouping, prestaById])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- idem
+  const compareWeek = useMemo(() => (compare ? weekTotals(compare.cal) : undefined), [compare, dayInfo, grouping, prestaById])
 
   const status = (phaseId: string, roleId: string) =>
     cal.allocations.find((a) => a.phase_id === phaseId && a.role_id === roleId)
 
-  const pendingPairs = new Set(
-    [...pairs.lines.keys()].filter((k) => {
-      const [ph, r] = k.split('|')
-      const s = status(ph, r)?.status
-      return !s || s === 'stale'
-    }),
+  const pendingPairs = useMemo(
+    () =>
+      new Set(
+        [...pairs.lines.keys()].filter((k) => {
+          const [ph, r] = k.split('|')
+          const s = cal.allocations.find((a) => a.phase_id === ph && a.role_id === r)?.status
+          return !s || s === 'stale'
+        }),
+      ),
+    [pairs, cal.allocations],
   )
   const pendingCount = pendingPairs.size
   const [autoOpen, setAutoOpen] = useState(false)
 
-  const visibleResources = (roleId: string) =>
-    cal.resources.filter(
-      (r) => r.role_id === roleId && cal.loads.some((l) => l.generic_resource_id === r.id),
-    )
+  // Ressources chargées (toutes dates), par rôle ; et, par prestation, celles chargées dans la fenêtre.
+  const loadedByRole = useMemo(() => {
+    const loaded = new Set(cal.loads.map((l) => l.generic_resource_id))
+    const m = new Map<string, GenericResource[]>()
+    for (const r of cal.resources) if (loaded.has(r.id)) m.set(r.role_id, [...(m.get(r.role_id) ?? []), r])
+    return m
+  }, [cal.loads, cal.resources])
+  const loadedInWindow = useMemo(() => {
+    const m = new Map<string, Set<string>>()
+    for (const l of cal.loads) {
+      if (!dayInfo.has(l.date)) continue
+      const s = m.get(l.prestation_id)
+      if (s) s.add(l.generic_resource_id)
+      else m.set(l.prestation_id, new Set([l.generic_resource_id]))
+    }
+    return m
+  }, [cal.loads, dayInfo])
+  const visibleResources = (roleId: string) => loadedByRole.get(roleId) ?? []
   /** Ressource d'un identifiant : existante, ou nouvelle (rang suivant ceux du rôle). */
   const pendingIds = [...new Set([...extra.values()].flat().filter((x) => x.startsWith('new:')))]
   const resourceOf = (id: string): GenericResource | undefined => {
@@ -232,7 +255,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       .filter((r): r is GenericResource => !!r),
   ]
   const roleResources = (roleId: string) => withExtra(roleId, visibleResources(roleId))
-  const shownDays = new Set(days)
 
   const roles = settings.roles.filter(
     (r) => [...pairs.lines.keys()].some((k) => k.endsWith(`|${r.role.id}`)) || visibleResources(r.role.id).length > 0,
@@ -253,9 +275,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         resources: withExtra(
           p.id,
           cal.resources
-            .filter((r) =>
-              cal.loads.some((l) => l.generic_resource_id === r.id && l.prestation_id === p.id && shownDays.has(l.date)),
-            )
+            .filter((r) => loadedInWindow.get(p.id)?.has(r.id) ?? false)
             .sort((a, b) => (roleOrder.get(a.role_id) ?? 0) - (roleOrder.get(b.role_id) ?? 0) || a.rank - b.rank),
         ),
         roleIds: settings.roles
@@ -344,7 +364,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
   }
 
-  const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
 
   // ── Sélection, copier-coller, semaine type (SPEC §4.6) ──
   const rowKeys: string[] = []
@@ -359,7 +378,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   }
   const sel = useGridSelection(rowKeys, days)
   useWeekArrowKeys(start, setStart, sel.cells().length === 0)
-  useFitWeeks(sel.wrapRef, setWeeks)
+  useFitWeeks(sel.wrapRef, setWeeks, `${grouping}|${rowKeys.length}|${days.length}`)
   const cellValue = (resId: string, d: IsoDate, scope: string | null = null) => {
     const parts = cells.get(`${resId}|${d}`)
     return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
@@ -484,7 +503,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
           const v = cellValue(res.id, d, scope)
           const absent = absences.get(res.id)?.get(d)
           const tip = [
-            `${res.label} · ${fmtShort(d)}`,
+            `${res.label} · ${dayInfo.fmtShort(d)}`,
             ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
             absent ? `Congé : ${fmtNum(absent.days)} j (${absent.manual ? 'saisi à la main' : 'calculé par la répartition'})` : '',
             lastImputation.get(k) ? `Dernière retouche : ${lastImputation.get(k)}` : '',
@@ -508,7 +527,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                   autoFocus
                   className="cell-input"
                   defaultValue={editInit ?? (v ? fmtNum(v) : '')}
-                  aria-label={`${res.label} ${fmtShort(d)}`}
+                  aria-label={`${res.label} ${dayInfo.fmtShort(d)}`}
                   onBlur={(e) => e.currentTarget.dataset.done || commit(res, d, e.target.value, scope)}
                   onKeyDown={(e) => {
                     e.stopPropagation()

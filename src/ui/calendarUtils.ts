@@ -1,6 +1,6 @@
 /** Outils communs aux calendriers (voir calendar.tsx). */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { addDays, addWeeks, isoDow, isoWeek, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { addDays, addWeeks, fmtShort, isoDow, isoWeek, mondayOf, todayIso, type IsoDate } from '../domain/dates'
 
 /** Regroupement des lignes d'un calendrier (Plan de charge, Staffing). */
 export type Grouping = 'role' | 'prestation'
@@ -27,7 +27,7 @@ export function parseRowKey(row: string): { kind: string; id: string; scope: str
 
 /** Nombre de semaines affichées avant la première mesure de la largeur disponible. */
 export const WEEKS = 7
-export const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)
+export { fmtNum } from '../domain/format'
 
 /** Numéro de semaine ISO 8601. */
 export const weekNumber = isoWeek
@@ -56,8 +56,12 @@ export function useCalendarWindow(project: { start_date: IsoDate; end_date: IsoD
  * le pas d'une colonne jour et la largeur fixe (colonne des noms, etc.) dans le
  * tableau rendu, puis garde autant de semaines entières que la place le permet.
  * Sans en-tête au jour (échelles Sprint, Mois, Phases), ne change rien.
+ *
+ * Mesuré au montage, quand `layoutKey` change (échelle, lignes affichées, nombre
+ * de jours) et quand le conteneur ou le tableau change de taille, mais pas à
+ * chaque rendu : la lecture des positions forcerait une mise en page à chaque clic.
  */
-export function useFitWeeks(wrapRef: RefObject<HTMLElement | null>, setWeeks: (n: number) => void) {
+export function useFitWeeks(wrapRef: RefObject<HTMLElement | null>, setWeeks: (n: number) => void, layoutKey: string) {
   const fit = useCallback(() => {
     const wrap = wrapRef.current
     const table = wrap?.querySelector('table')
@@ -71,22 +75,48 @@ export function useFitWeeks(wrapRef: RefObject<HTMLElement | null>, setWeeks: (n
     setWeeks(Math.max(1, Math.floor((available - fixed) / (5 * pitch))))
   }, [wrapRef, setWeeks])
 
-  // À chaque rendu (changement d'échelle, de lignes…) : sans effet si le nombre ne change pas.
-  useLayoutEffect(fit)
+  // Changement d'échelle, de lignes… : sans effet si le nombre ne change pas.
+  useLayoutEffect(fit, [fit, layoutKey])
 
   useEffect(() => {
     const wrap = wrapRef.current
     if (!wrap) return
-    const ro = new ResizeObserver(fit)
+    const ro = new ResizeObserver(() => fit())
     ro.observe(wrap)
+    // Largeur du tableau (colonne des noms qui s'élargit, etc.).
+    const table = wrap.querySelector('table')
+    if (table) ro.observe(table)
     return () => ro.disconnect()
-  }, [wrapRef, fit])
+  }, [wrapRef, fit, layoutKey])
 }
 
 export function dayClass(d: IsoDate, holidays: Set<IsoDate>, today: IsoDate): string {
   return [holidays.has(d) ? 'holiday' : '', d === today ? 'today' : '', d < today ? 'past' : '', isoDow(d) === 1 ? 'week-start' : '']
     .filter(Boolean)
     .join(' ')
+}
+
+/** Ce que les cases d'une colonne jour affichent de leur date, calculé une fois par fenêtre. */
+export type DayInfo = { cls: string; monday: IsoDate; short: string }
+
+/**
+ * Infos des jours de la fenêtre (classe de la colonne, lundi, date courte) :
+ * calculées une fois quand la fenêtre change, et non pour chaque case à chaque rendu.
+ * Les fonctions renvoyées retombent sur le calcul direct pour une date hors fenêtre.
+ */
+export function useDayInfo(days: IsoDate[], holidays: Set<IsoDate>, today: IsoDate) {
+  return useMemo(() => {
+    const info = new Map<IsoDate, DayInfo>(
+      days.map((d) => [d, { cls: dayClass(d, holidays, today), monday: mondayOf(d), short: fmtShort(d) }]),
+    )
+    return {
+      /** La date fait partie de la fenêtre affichée. */
+      has: (d: IsoDate) => info.has(d),
+      dayClass: (d: IsoDate) => info.get(d)?.cls ?? dayClass(d, holidays, today),
+      mondayOf: (d: IsoDate) => info.get(d)?.monday ?? mondayOf(d),
+      fmtShort: (d: IsoDate) => info.get(d)?.short ?? fmtShort(d),
+    }
+  }, [days, holidays, today])
 }
 
 /** Date par défaut de « Répéter jusqu'au » : fin de la phase en cours, sinon 4 semaines plus tard. */

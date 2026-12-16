@@ -10,6 +10,7 @@
 import type { Transaction } from '@electric-sql/pglite'
 import { getDb } from '../db/client'
 import { addDays, eachDay, fmtShort, isWeekend, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { fmtQ } from '../domain/format'
 import { holidaySet } from '../domain/holidays'
 import { coverDay, imputeStaffing, type CoverageSlot } from '../domain/staffing'
 import { trimToCapacity } from '../domain/synthesis'
@@ -157,7 +158,6 @@ export function getPersonElsewhere(personId: string, projectId: string, from: Is
 
 type Row = { prestationId: string; genericId: string | null; q: number }
 const Q = (d: number) => Math.round(d * 4)
-const fmtQ = (q: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(Math.abs(q) / 4)
 
 class StaffingModel {
   private rows = new Map<string, Row[]>() // personne|date → lignes

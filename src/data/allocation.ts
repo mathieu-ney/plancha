@@ -5,6 +5,7 @@
 import type { Transaction } from '@electric-sql/pglite'
 import { allocateLines, allocateLocal, type Strategy } from '../domain/allocation'
 import { isWeekend, type IsoDate } from '../domain/dates'
+import { fmtQ } from '../domain/format'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { imputeEdit } from '../domain/imputation'
 import { getDb } from '../db/client'
@@ -630,7 +631,6 @@ async function absenceOn(tx: Transaction, versionId: string, resourceId: string,
   return rows[0]?.days ?? 0
 }
 
-const fmtQ = (q: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(Math.abs(q) / 4)
 
 /**
  * Fixe la charge d'une ressource générique un jour donné. Sans filtre, la

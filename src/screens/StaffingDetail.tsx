@@ -17,6 +17,8 @@ type Props = {
   days: IsoDate[]
   periods: { key: string; label: string }[] | null
   keyOf: (d: IsoDate) => string
+  /** Jours ouvrés de chaque colonne agrégée (évite de refiltrer tous les jours du projet). */
+  bucketDays?: Map<string, IsoDate[]>
   projectDays: IsoDate[]
   projectRange: { from: IsoDate; to: IsoDate }
   phases: { id: string; start_date: IsoDate; end_date: IsoDate }[]
@@ -125,7 +127,7 @@ export function StaffingDetail(p: Props) {
   // ── Lignes ──
   const columnDays = isDay ? days : p.projectDays
   const sumCol = (col: string, value: (d: IsoDate) => number) =>
-    isDay ? value(col) : p.projectDays.filter((d) => p.keyOf(d) === col).reduce((s, d) => s + value(d), 0)
+    isDay ? value(col) : (p.bucketDays?.get(col) ?? p.projectDays.filter((d) => p.keyOf(d) === col)).reduce((s, d) => s + value(d), 0)
   const total = (value: (d: IsoDate) => number) => columnDays.reduce((s, d) => s + value(d), 0)
   const label = (text: string, value: (d: IsoDate) => number, unit = 'j') => {
     const t = total(value)

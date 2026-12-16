@@ -17,7 +17,7 @@ Un lot à la fois, présenté avec les mesures avant / après. Aucun changement 
 | Lot | Contenu | État |
 |---|---|---|
 | 0 — Banc de mesure | Projet de démo volumineux, scénarios rejouables, mesure sur l'appli compilée, chiffres de départ (ce document) | fait |
-| A — Gains rapides | Formateur de nombres partagé ; fériés et infos de chaque jour calculés une fois ; rectangle de sélection sans redessiner la grille ; totaux Sprint / Mois / Phases pré-calculés ; largeur recalculée au redimensionnement seulement | à faire |
+| A — Gains rapides | Formateur de nombres partagé ; fériés et infos de chaque jour calculés une fois ; rectangle de sélection sans redessiner la grille ; totaux Sprint / Mois / Phases pré-calculés ; largeur recalculée au redimensionnement seulement | fait |
 | B — Rendu ligne par ligne | Lignes en composants mémorisés ; sélection et saisie dans un petit état commun écouté par ligne ; infobulles calculées au survol | à faire |
 | C — Règles d'écriture en code pur | Imputation, congés, collages, affectation, réalisé, retouches du plan : sortis de `src/data` vers `src/domain`, testés ; la couche de données lit, applique, écrit la différence | à faire |
 | D — Projet en mémoire, saisie immédiate | Projet chargé une fois ; chaque saisie appliquée tout de suite puis enregistrée en arrière-plan (retour arrière si erreur) ; fin du rechargement global après chaque écriture | à faire |
@@ -83,3 +83,29 @@ Appli compilée (`npm run perf`), 1500 × 900, médiane (max) en ms. Mesuré ave
 | Rechargement après une écriture | 243 (252) | 441 (566) | 224 (324) | 263 (380) |
 
 Lecture : toutes les interactions sont de 3 à 30 fois au-dessus de la cible ; « par prestation » coûte en proportion du nombre de cases, ce qui confirme que tout le calendrier est redessiné à chaque interaction. La valeur saisie n'apparaît qu'une fois l'écriture et le rechargement terminés.
+
+### Lot A — 16/12/2026
+
+Appli compilée en mode « perf », 1500 × 900, médiane en ms, **avant → après**. Pour comparer dans les mêmes conditions, les deux versions (commit `623153d` et lot A) ont été compilées puis mesurées l'une après l'autre, le même jour, sur la même origine (même base, <http://localhost:4174>), le volet du navigateur visible. Les chiffres « avant » diffèrent un peu du point de départ ci-dessus (autre moment, autres conditions de la machine) : seule la comparaison avant / après de ce tableau fait foi.
+
+| Scénario | Staffing · par rôle | Staffing · par prestation | Plan · par rôle | Plan · par prestation |
+|---|---|---|---|---|
+| Ouvrir le calendrier | 711 → 756 | 1 672 → 914 | 886 → 399 | 1 102 → 480 |
+| Semaine suivante / précédente | 202 → 94 | 987 → 269 | 266 → 48 | 378 → 78 |
+| Clic sur une case | 256 → 60 | 1 052 → 175 | 331 → 22 | 698 → 38 |
+| Flèche dans la grille | 131 → 18 | 700 → 106 | 164 → 10 | 201 → 14 |
+| Cliquer-glisser (par pas) | 135 → 27 | 568 → 66 | 170 → 12 | 261 → 16 |
+| Échelle Jour → Mois | 131 → 61 | — | — | — |
+| Échelle Mois → Jour | 246 → 143 | — | — | — |
+| Saisie + Entrée : valeur affichée | 693 → 682 | 2 255 → 914 | 566 → 280 | 755 → 263 |
+| Saisie + Entrée : écran stable | 697 → 686 | 2 265 → 921 | 569 → 289 | 758 → 275 |
+| Rechargement après une écriture | 269 → 246 | 471 → 291 | 259 → 250 | 379 → 198 |
+
+Maxima après le lot (même ordre de colonnes) : cliquer-glisser 38 / 195 / 20 / 32 ; clic 67 / 287 / 28 / 46 ; semaine suivante 111 / 397 / 56 / 94.
+
+Lecture :
+
+- **Interactions divisées par 3 à 15** ; le cliquer-glisser par rôle passe sous la cible intermédiaire de 50 ms (27 ms au Staffing, 12 ms au Plan de charge), et toutes les interactions du Plan de charge sont sous 50 ms sauf la semaine suivante par prestation (78 ms).
+- Gains principaux : le formateur de nombres partagé (chaque case formatait avec un `Intl.NumberFormat` neuf) et le rectangle de sélection sorti du rendu (un mouvement de souris ne redessine plus la grille). Le Plan de charge gagne aussi à ne plus refaire ses calculs quadratiques (ressources chargées, totaux par semaine) ni les tableaux de version à chaque rendu.
+- Restent au-dessus des cibles : le Staffing par prestation (semaine suivante 269 ms, clic 175 ms, flèche 106 ms, cliquer-glisser 66 ms par pas) et la semaine suivante du Staffing par rôle (94 ms) : tout le calendrier est encore redessiné à chaque interaction (lot B). La saisie et le rechargement dépendent surtout de l'écriture et du rechargement global (lots C et D) ; l'ouverture du Staffing par rôle ne bouge pas (écart dans le bruit de mesure).
+- Affichage identique : le HTML des calendriers (cases, classes, infobulles, en-têtes et barre d'outils) a été comparé ligne à ligne entre les deux versions, sur la même base : Staffing par rôle et par prestation aux quatre échelles, Plan de charge par rôle et par prestation ; aucune différence.

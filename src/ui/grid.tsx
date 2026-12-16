@@ -3,9 +3,23 @@ import { createPortal } from 'react-dom'
 import { fmtShort, type IsoDate } from '../domain/dates'
 import { describeUnplaced } from '../domain/paste'
 import { fmtNum } from './calendarUtils'
-import type { GridClipboard, GridSelection } from './gridSelection'
+import { useMarquee, type GridClipboard, type GridSelection, type MarqueeStore } from './gridSelection'
 
 type Preview = Awaited<ReturnType<GridClipboard['previewRepeat']>>
+
+/** Rectangle du cliquer-glisser : seul ce composant se redessine quand la souris bouge. */
+function MarqueeBox({ store }: { store: MarqueeStore }) {
+  const m = useMarquee(store)
+  return m && (Math.abs(m.x1 - m.x0) > 4 || Math.abs(m.y1 - m.y0) > 4)
+    ? createPortal(
+        <div
+          className="sel-marquee"
+          style={{ left: Math.min(m.x0, m.x1), top: Math.min(m.y0, m.y1), width: Math.abs(m.x1 - m.x0), height: Math.abs(m.y1 - m.y0) }}
+        />,
+        document.body,
+      )
+    : null
+}
 
 /**
  * Barre de sélection fixe en bas du calendrier (SPEC §4.6) : somme et rappel
@@ -27,17 +41,7 @@ export function SelectionBar({
   const [preview, setPreview] = useState<Preview | null>(null)
   const [busy, setBusy] = useState(false)
   const { sum, count } = clip.stats
-  const m = sel.marquee
-  const box =
-    m && (Math.abs(m.x1 - m.x0) > 4 || Math.abs(m.y1 - m.y0) > 4)
-      ? createPortal(
-          <div
-            className="sel-marquee"
-            style={{ left: Math.min(m.x0, m.x1), top: Math.min(m.y0, m.y1), width: Math.abs(m.x1 - m.x0), height: Math.abs(m.y1 - m.y0) }}
-          />,
-          document.body,
-        )
-      : null
+  const box = <MarqueeBox store={sel.marqueeStore} />
   if (count === 0) return box
 
   const runPreview = async (d: IsoDate) => {

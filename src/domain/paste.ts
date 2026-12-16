@@ -4,6 +4,7 @@
  * et reçoivent la liste des cellules à écrire.
  */
 import { addDays, diffDays, isWeekend, mondayOf, type IsoDate } from './dates'
+import { fmtNum } from './format'
 
 export type GridCell = { row: number; date: IsoDate }
 export type CellValue = GridCell & { value: number }
@@ -150,7 +151,7 @@ export function describeUnplaced(missing: { date: IsoDate; q: number; why: strin
     const when = g.from === g.to ? fmt(g.from) : `du ${fmt(g.from)} au ${fmt(g.to)}`
     return g.why === 'férié' ? `${when} férié` : `${g.why}${g.who ? ` de ${g.who}` : ''} ${g.from === g.to ? `le ${when}` : when}`
   })
-  const n = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(total)
+  const n = fmtNum(total)
   return `${n} j non placé${total > 1 ? 's' : ''} : ${parts.slice(0, 6).join(', ')}${parts.length > 6 ? '…' : ''}`
 }
 

@@ -4,7 +4,7 @@
  * clic sur un en-tête de ligne ou de colonne, Échap pour vider.
  * Les cellules sont repérées par (clé de ligne, clé de colonne).
  */
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react'
 import { mondayOf, type IsoDate } from '../domain/dates'
 import {
   coversWholeWeeks,
@@ -31,13 +31,44 @@ export const setClipboard = (b: Block | null) => {
   clipboard = b
 }
 
+/** Rectangle tracé à la souris pendant un cliquer-glisser (coordonnées écran). */
+export type Marquee = { x0: number; y0: number; x1: number; y1: number }
+
+/**
+ * Petit état du rectangle, hors du rendu de la grille : un mouvement de la
+ * souris ne redessine que le rectangle (useMarquee), pas le calendrier.
+ */
+export class MarqueeStore {
+  private value: Marquee | null = null
+  private listeners = new Set<() => void>()
+  get = (): Marquee | null => this.value
+  set(next: Marquee | null | ((m: Marquee | null) => Marquee | null)): void {
+    const v = typeof next === 'function' ? next(this.value) : next
+    if (v === this.value) return
+    this.value = v
+    this.listeners.forEach((l) => l())
+  }
+  subscribe = (cb: () => void): (() => void) => {
+    this.listeners.add(cb)
+    return () => this.listeners.delete(cb)
+  }
+}
+
+/** Rectangle en cours, pour le seul composant qui le dessine. */
+export function useMarquee(store: MarqueeStore): Marquee | null {
+  return useSyncExternalStore(store.subscribe, store.get)
+}
+
+const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((k) => b.has(k))
+const samePos = (a: Pos | null, b: Pos | null) => a === b || (!!a && !!b && a.row === b.row && a.col === b.col)
+
 export function useGridSelection(rows: string[], cols: string[]) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [anchor, setAnchor] = useState<Pos | null>(null)
   const [active, setActive] = useState<Pos | null>(null)
   const dragging = useRef(false)
-  /** Rectangle tracé à la souris pendant un cliquer-glisser (coordonnées écran). */
-  const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+  const [marqueeStore] = useState(() => new MarqueeStore())
+
   const wrapRef = useRef<HTMLDivElement>(null)
   /** Rectangle démarré hors d'une cellule sélectionnable (ligne de rôle) : la sélection suit sa géométrie. */
   const free = useRef<{ x0: number; y0: number; base: Set<string> } | null>(null)
@@ -56,11 +87,11 @@ export function useGridSelection(rows: string[], cols: string[]) {
     const up = () => {
       dragging.current = false
       free.current = null
-      setMarquee(null)
+      marqueeStore.set(null)
     }
     const move = (e: globalThis.MouseEvent) => {
       if (!dragging.current) return
-      setMarquee((m) => (m ? { ...m, x1: e.clientX, y1: e.clientY } : m))
+      marqueeStore.set((m) => (m ? { ...m, x1: e.clientX, y1: e.clientY } : m))
       const f = free.current
       if (!f || !wrapRef.current) return
       // Cellules recouvertes par le rectangle (repérées par data-row / data-col).
@@ -75,10 +106,11 @@ export function useGridSelection(rows: string[], cols: string[]) {
       }
       const n = new Set(f.base)
       for (const p of hits) n.add(key(p))
-      setSelected(n)
+      // Rien de changé (la souris reste sur les mêmes cellules) : pas de nouveau rendu.
+      setSelected((s) => (sameSet(s, n) ? s : n))
       if (hits.length) {
-        setAnchor(hits[0])
-        setActive(hits[hits.length - 1])
+        setAnchor((a) => (samePos(a, hits[0]) ? a : hits[0]))
+        setActive((a) => (samePos(a, hits[hits.length - 1]) ? a : hits[hits.length - 1]))
       }
     }
     window.addEventListener('mouseup', up)
@@ -87,7 +119,7 @@ export function useGridSelection(rows: string[], cols: string[]) {
       window.removeEventListener('mouseup', up)
       window.removeEventListener('mousemove', move)
     }
-  }, [])
+  }, [marqueeStore])
 
   const rect = useCallback(
     (a: Pos, b: Pos): Set<string> => {
@@ -128,7 +160,7 @@ export function useGridSelection(rows: string[], cols: string[]) {
     setAnchor(p)
     setActive(p)
     dragging.current = true
-    setMarquee({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
+    marqueeStore.set({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
   }
 
   /** Cliquer-glisser démarré sur une ligne non sélectionnable (ligne de rôle) : rectangle libre. */
@@ -140,7 +172,7 @@ export function useGridSelection(rows: string[], cols: string[]) {
     setSelected(base)
     free.current = { x0: e.clientX, y0: e.clientY, base }
     dragging.current = true
-    setMarquee({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
+    marqueeStore.set({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
   }
 
   const cellEnter = (p: Pos) => {
@@ -173,7 +205,7 @@ export function useGridSelection(rows: string[], cols: string[]) {
     if (!e.shiftKey) setAnchor(a)
     setActive({ row, col: to })
     dragging.current = true
-    if (!e.shiftKey) setMarquee({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
+    if (!e.shiftKey) marqueeStore.set({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY })
   }
 
   /** Ctrl+A : étend la sélection à toutes les colonnes des lignes déjà touchées (ou de la cellule active). */
@@ -268,7 +300,8 @@ export function useGridSelection(rows: string[], cols: string[]) {
       const has = (rr: number, cc: number) => rr >= 0 && cc >= 0 && rr < rows.length && cc < cols.length && selected.has(`${rows[rr]}|${cols[cc]}`)
       return `${has(r - 1, c) ? '' : ' sel-t'}${has(r + 1, c) ? '' : ' sel-b'}${has(r, c - 1) ? '' : ' sel-l'}${has(r, c + 1) ? '' : ' sel-r'}`
     },
-    marquee,
+    /** Rectangle du cliquer-glisser : à lire avec useMarquee (hors du rendu de la grille). */
+    marqueeStore,
     isActive: (row: string, col: string) => active?.row === row && active.col === col,
     cellDown,
     cellEnter,

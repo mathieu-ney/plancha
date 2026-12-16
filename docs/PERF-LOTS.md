@@ -29,7 +29,7 @@ Mesuré sur le code au commit `4d99f9c`. Les causes, par ordre d'importance :
 
 ---
 
-## Lot A — Gains rapides
+## Lot A — Gains rapides (fait le 16/12/2026, résultats dans PERF.md)
 
 **But** : diviser par 2 à 3 le coût de chaque rendu sans toucher à la structure. Risque faible.
 

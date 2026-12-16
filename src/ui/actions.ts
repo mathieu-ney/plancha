@@ -53,12 +53,8 @@ export function confirmAction(message: string, options?: ConfirmOptions): Promis
 
 // ───────────── Formats ─────────────
 
-/** Montant en euros, sans décimales : 12 500 €. */
-export const fmtEur = (n: number) =>
-  new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(n)
-
-/** Jours : 12,5 j */
-export const fmtDays = (n: number) => `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n)} j`
+/** Montant en euros (12 500 €) et jours (12,5 j) : formateurs partagés de domain/format. */
+export { fmtDays, fmtEur } from '../domain/format'
 
 /** Parse un nombre saisi à la française (virgule acceptée). */
 export function parseNum(v: string): number {

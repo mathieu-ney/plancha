@@ -36,11 +36,11 @@ import { parseNum, showToast } from '../ui/actions'
 import { CalendarHead, GroupingToggle, MarkLegend } from '../ui/calendar'
 import { Hint } from '../ui/components'
 import {
-  dayClass as dayClassOf,
   defaultRepeatUntil,
   fmtNum,
   parseRowKey,
   useCalendarWindow,
+  useDayInfo,
   useFitWeeks,
   useGrouping,
   useWeekArrowKeys,
@@ -68,8 +68,14 @@ export function StaffingScreen({ projectId, focus }: { projectId: string; focus?
   const { data: prestations } = useQuery(() => listPrestations(projectId), [projectId])
   const { data: overrides } = useQuery(listHolidayOverrides, [])
   const { data: staffing } = useQuery(() => getStaffing(projectId), [projectId])
-  if (!settings || !prestations || !overrides || !staffing) return <div className="muted">Chargement…</div>
-  const holidays = holidaySet(settings.project.start_date, settings.project.end_date, overrides)
+  // Même Set d'un rendu à l'autre : les calculs qui en dépendent (jours du projet, périodes) ne repartent pas.
+  const startDate = settings?.project.start_date
+  const endDate = settings?.project.end_date
+  const holidays = useMemo(
+    () => (startDate && endDate && overrides ? holidaySet(startDate, endDate, overrides) : undefined),
+    [startDate, endDate, overrides],
+  )
+  if (!settings || !prestations || !overrides || !staffing || !holidays) return <div className="muted">Chargement…</div>
   return (
     <StaffingView
       key={`${projectId}|${focus ?? ''}`}
@@ -110,6 +116,8 @@ type PeriodForm = { personId: string; prestationId: string; from: IsoDate; to: I
 function StaffingView({ projectId, focus, settings, prestations, staffing, holidays }: ViewProps) {
   const { project, phases, sprints, members } = settings
   const { start, setStart, days, today, setWeeks } = useCalendarWindow(project, focus)
+  const dayInfo = useDayInfo(days, holidays, today)
+  const dayClass = dayInfo.dayClass
   const [scale, setScale] = useState<Scale>('day')
   const [grouping, setGrouping] = useGrouping()
   const [editing, setEditing] = useState<string | null>(null)
@@ -252,7 +260,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     const parts = model.rawParts.get(`${personId}|${d}`)
     return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
   }
-  const weekStateOf = (personId: string, d: IsoDate): WeekState => model.weekState.get(`${personId}|${mondayOf(d)}`) ?? 'suggested'
+  const weekStateOf = (personId: string, d: IsoDate): WeekState => model.weekState.get(`${personId}|${dayInfo.mondayOf(d)}`) ?? 'suggested'
   const remainingOn = (genericId: string, d: IsoDate, scope: string | null = null) =>
     scope ? (model.remainingParts.get(`${genericId}|${d}`)?.get(scope) ?? 0) : (model.remaining.get(`${genericId}|${d}`) ?? 0)
 
@@ -265,9 +273,26 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     () => (scale === 'day' ? null : bucketsOf(scale, projectDays, sprints, phases)),
     [scale, projectDays, sprints, phases],
   )
-  /** Somme d'une valeur journalière sur une colonne agrégée. */
-  const sumOver = (key: string, value: (d: IsoDate) => number) =>
-    projectDays.filter((d) => buckets!.keyOf(d) === key).reduce((s, d) => s + value(d), 0)
+  /** Jours ouvrés de chaque colonne agrégée (sprint, mois, phase). */
+  const bucketDays = useMemo(() => {
+    const m = new Map<string, IsoDate[]>()
+    if (!buckets) return m
+    for (const d of projectDays) {
+      const k = buckets.keyOf(d)
+      const list = m.get(k)
+      if (list) list.push(d)
+      else m.set(k, [d])
+    }
+    return m
+  }, [buckets, projectDays])
+  /**
+   * Somme d'une valeur journalière sur une colonne agrégée ; `line` identifie la
+   * valeur sommée (clé de ligne…). Chaque total (ligne|colonne) n'est calculé
+   * qu'une fois tant que le modèle et les colonnes ne changent pas.
+   */
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- les valeurs sommées viennent du modèle : nouveau modèle, nouveaux totaux
+  const periodSums = useMemo(() => new PeriodSums(bucketDays), [bucketDays, model])
+  const sumOver = (line: string, key: string, value: (d: IsoDate) => number) => periodSums.get(line, key, value)
 
   // ── Lignes ──
   const roles = settings.roles.filter(
@@ -438,7 +463,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const colKeys = scale === 'day' ? days : (buckets?.periods.map((p) => p.key) ?? [])
   const sel = useGridSelection(rowKeys, colKeys)
   useWeekArrowKeys(start, setStart, scale === 'day' && sel.cells().length === 0)
-  useFitWeeks(sel.wrapRef, setWeeks)
+  useFitWeeks(sel.wrapRef, setWeeks, `${scale}|${grouping}|${rowKeys.length}|${days.length}`)
   const dayValue = (row: string, d: IsoDate) => {
     const { kind, id, scope } = parseRowKey(row)
     if (kind === 'r') return model.rolePlan.get(`${id}|${d}`) ?? 0
@@ -446,7 +471,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     if (kind === 'p') return staffedOn(id, d, scope)
     return remainingOn(id, d, scope)
   }
-  const personById = new Map(members.map((m) => [m.person.id, m]))
+  const personById = useMemo(() => new Map(members.map((m) => [m.person.id, m])), [members])
   const personLabel = (target: string) => {
     const m = personById.get(target.split('@')[0])
     return m ? name(m) : '?'
@@ -458,7 +483,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     repeatable: (dates) => !dates.some(isPast),
     // Un collage ou un effacement reste d'un seul côté de la frontière (SPEC §4.6).
     guard: (dates) => (dates.some(isPast) && !dates.every(isPast) ? CROSSING : null),
-    valueOf: (row, col) => (scale === 'day' ? dayValue(row, col) : sumOver(col, (d) => dayValue(row, d))),
+    valueOf: (row, col) => (scale === 'day' ? dayValue(row, col) : sumOver(row, col, (d) => dayValue(row, d))),
     parentOf: (row) => {
       const { kind, id, scope } = parseRowKey(row)
       if (scope && (kind === 'p' || kind === 'g')) return `s:${scope}`
@@ -523,9 +548,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   })
 
   /** Cellules d'une ligne de groupe (rôle ou prestation) : prévu, écart au staffé. */
-  const groupCells = (planOf: (d: IsoDate) => number, staffedOf: (d: IsoDate) => number) =>
+  const dayWeeks = useMemo(() => weeksOf(days), [days])
+  const groupCells = (line: string, planOf: (d: IsoDate) => number, staffedOf: (d: IsoDate) => number) =>
     scale === 'day'
-      ? weeksOf(days).map((w) => {
+      ? dayWeeks.map((w) => {
           const plan = w.days.reduce((t, d) => t + planOf(d), 0)
           const st = w.days.reduce((t, d) => t + staffedOf(d), 0)
           const gap = st - plan
@@ -536,7 +562,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               colSpan={w.days.length}
               onMouseDown={sel.startFree}
               className={`role-week${off ? ' holiday' : ''}${Math.abs(gap) > 0.001 ? ' bad' : ''}`}
-              title={`Semaine du ${fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · ${w.monday < frontier ? 'réalisé (saisi ou proposé)' : 'staffé'} ${fmtNum(st)} j`}
+              title={`Semaine du ${dayInfo.fmtShort(w.monday)} · prévu ${fmtNum(plan)} j · ${w.monday < frontier ? 'réalisé (saisi ou proposé)' : 'staffé'} ${fmtNum(st)} j`}
             >
               {plan || st ? <span className="pv">{fmtNum(plan)} j</span> : ''}
               {Math.abs(gap) > 0.001 ? (
@@ -555,8 +581,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           )
         })
       : buckets!.periods.map((p) => {
-          const plan = sumOver(p.key, planOf)
-          const st = sumOver(p.key, staffedOf)
+          const plan = sumOver(`${line}#plan`, p.key, planOf)
+          const st = sumOver(`${line}#staffed`, p.key, staffedOf)
           const gap = st - plan
           return (
             <td
@@ -615,7 +641,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               const blocked = holidays.has(d) || (!past && off >= 1)
               const editable = !holidays.has(d) && (past || !!ref)
               const tip = [
-                `${name(m)} · ${fmtShort(d)}${state ? ` · réalisé ${STATE_LABEL[state]}` : ''}`,
+                `${name(m)} · ${dayInfo.fmtShort(d)}${state ? ` · réalisé ${STATE_LABEL[state]}` : ''}`,
                 ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
                 differs ? `Staffé : ${fmtNum(planned)} j` : '',
                 state === 'entered' ? 'Clic droit : revenir au staffing' : '',
@@ -653,7 +679,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       defaultValue={
                         editInit ?? (v ? fmtNum(v) : '')
                       }
-                      aria-label={`${name(m)} ${fmtShort(d)}`}
+                      aria-label={`${name(m)} ${dayInfo.fmtShort(d)}`}
                       onBlur={(e) => e.currentTarget.dataset.done || commit(m, d, e.target.value, scope)}
                       onKeyDown={(e) => {
                         e.stopPropagation()
@@ -697,7 +723,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
               )
             })
           : buckets!.periods.map((p) => {
-              const v = sumOver(p.key, (d) => staffedOn(m.person.id, d, scope))
+              const v = sumOver(rowKey, p.key, (d) => staffedOn(m.person.id, d, scope))
               return (
                 <td
                   key={p.key}
@@ -754,14 +780,14 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                   key={d}
                   className={`cell todo ${dayClass(d)}${cellSel(rowKey, d)}`}
                   {...cellEvents(rowKey, d)}
-                  title={v ? `${g.label} · ${fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined}
+                  title={v ? `${g.label} · ${dayInfo.fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined}
                 >
                   {v > 0 ? fmtNum(v) : ''}
                 </td>
               )
             })
           : buckets!.periods.map((p) => {
-              const v = sumOver(p.key, (d) => remainingOn(g.id, d, scope))
+              const v = sumOver(rowKey, p.key, (d) => remainingOn(g.id, d, scope))
               return (
                 <td
                   key={p.key}
@@ -775,7 +801,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       </tr>
     )
   }
-  const dayClass = (d: IsoDate) => dayClassOf(d, holidays, today)
 
   // ── Volet de détail (personne ou ressource générique) ──
   const phaseOrder = new Map(phases.map((ph, i) => [ph.id, i]))
@@ -1120,7 +1145,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       />
                       </span>
                     </th>
-                    {groupCells((d) => model.rolePlan.get(`${role.id}|${d}`) ?? 0, (d) => model.roleStaffed.get(`${role.id}|${d}`) ?? 0)}
+                    {groupCells(`r:${role.id}`, (d) => model.rolePlan.get(`${role.id}|${d}`) ?? 0, (d) => model.roleStaffed.get(`${role.id}|${d}`) ?? 0)}
                   </tr>
                   {people.map((m) => renderPerson(m, null))}
                   {generics.map((g) => renderGeneric(g, null, people.some((m) => m.person.active)))}
@@ -1167,7 +1192,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                           <small className="role-count">{people ? `${people} pers.` : 'Personne'}</small>
                         </span>
                       </th>
-                      {groupCells((d) => model.prestaPlan.get(`${ph.id}|${d}`) ?? 0, (d) => model.prestaStaffed.get(`${ph.id}|${d}`) ?? 0)}
+                      {groupCells(`ph:${ph.id}`, (d) => model.prestaPlan.get(`${ph.id}|${d}`) ?? 0, (d) => model.prestaStaffed.get(`${ph.id}|${d}`) ?? 0)}
                     </tr>
                     {!phaseFolded &&
                       groups.map((grp) => {
@@ -1196,7 +1221,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                           <small className="role-count">{grp.people.length ? `${grp.people.length} pers.` : 'Personne'}</small>
                         </span>
                       </th>
-                      {groupCells((d) => model.prestaPlan.get(`${id}|${d}`) ?? 0, (d) => model.prestaStaffed.get(`${id}|${d}`) ?? 0)}
+                      {groupCells(`s:${id}`, (d) => model.prestaPlan.get(`${id}|${d}`) ?? 0, (d) => model.prestaStaffed.get(`${id}|${d}`) ?? 0)}
                     </tr>
                     {!folded && grp.people.map((m) => renderPerson(m, id))}
                     {!folded &&
@@ -1232,6 +1257,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           days={days}
           periods={scale === 'day' ? null : (buckets?.periods ?? [])}
           keyOf={(d) => buckets?.keyOf(d) ?? d}
+          bucketDays={bucketDays}
           projectDays={projectDays}
           projectRange={{ from: project.start_date, to: project.end_date }}
           phases={phases}
@@ -1576,6 +1602,24 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
 }
 
 /** Jours de la fenêtre regroupés par semaine (lundi). */
+/** Totaux par colonne agrégée (ligne|colonne), chacun calculé à la première demande. */
+class PeriodSums {
+  private sums = new Map<string, number>()
+  private bucketDays: Map<string, IsoDate[]>
+  constructor(bucketDays: Map<string, IsoDate[]>) {
+    this.bucketDays = bucketDays
+  }
+  get(line: string, key: string, value: (d: IsoDate) => number): number {
+    const k = `${line}|${key}`
+    let s = this.sums.get(k)
+    if (s === undefined) {
+      s = (this.bucketDays.get(key) ?? []).reduce((t, d) => t + value(d), 0)
+      this.sums.set(k, s)
+    }
+    return s
+  }
+}
+
 function weeksOf(days: IsoDate[]) {
   const out: { monday: IsoDate; days: IsoDate[] }[] = []
   for (const d of days) {

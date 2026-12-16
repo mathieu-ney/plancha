@@ -11,6 +11,7 @@
 import type { Transaction } from '@electric-sql/pglite'
 import { imputeActual, isActualDay, type WeekState } from '../domain/actuals'
 import { addDays, fmtShort, isWeekend, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { fmtQ } from '../domain/format'
 import { holidaySet } from '../domain/holidays'
 import type { PlanVersion } from './plan'
 import { select, write, writeTx } from './sql'
@@ -80,7 +81,6 @@ export class NeedPrestationError extends Error {
 const NEED_PRESTATION = 'prestation à choisir'
 const DRY_RUN = 'dry-run'
 const Qa = (d: number) => Math.round(d * 4)
-const fmtQa = (q: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(Math.abs(q) / 4)
 
 /**
  * Écrit du réalisé jour par jour (écrasement, zéros compris). Seules les
@@ -181,7 +181,7 @@ async function applyActual(
   }
   const total = [...gaps.values()].reduce((a, b) => a + b, 0)
   return {
-    message: `${changed} cellule${changed > 1 ? 's' : ''} de réalisé modifiée${changed > 1 ? 's' : ''} (${total >= 0 ? '+' : '−'}${fmtQa(Qa(total))} j).`,
+    message: `${changed} cellule${changed > 1 ? 's' : ''} de réalisé modifiée${changed > 1 ? 's' : ''} (${total >= 0 ? '+' : '−'}${fmtQ(Qa(total))} j).`,
     changed,
     missing,
     gaps,
