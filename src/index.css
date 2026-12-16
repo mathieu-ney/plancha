@@ -302,10 +302,14 @@ table.cal thead tr.h-phase th.on { background: color-mix(in srgb, var(--ph, var(
 table.cal thead tr.h-kd .kf { position: absolute; left: -2px; top: 1px; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 16px; padding: 0 7px 0 6px; border-radius: 0 8px 8px 0; background: var(--mark-milestone); color: #fff; font-size: 10px; font-weight: 600; white-space: nowrap; }
 table.cal thead tr.h-kd .kf i { width: 7px; height: 7px; background: #fff; transform: rotate(45deg); }
 table.cal .h-day .dow { display: block; font-size: 10px; font-weight: 400; color: var(--text-2); }
-/* Case du jour : seul « aujourd'hui » est rempli ; les autres repères n'ont que leur trait (et la bordure du jalon). */
-/* Jalon : jour non coloré, bordure de la couleur du repère (le liseré blanc garde l'en-tête opaque). */
-table.cal thead tr.h-day th.kd { box-shadow: inset 0 0 0 2px var(--mark-milestone), 0 0 0 2px var(--surface); }
-table.cal .h-day th.today { background: var(--mark-today); color: #fff; }
+/* Case du jour : seul « aujourd'hui » est rempli ; les autres repères n'ont que leur trait (et la bordure du jalon).
+   Le trait, posé à gauche de la case, en devient le côté gauche : coins gauches droits, pas de bordure de ce côté. */
+/* Jalon : jour non coloré, cadre de la couleur du repère sur trois côtés (le liseré blanc garde l'en-tête opaque). */
+table.cal thead tr.h-day th.kd {
+  border-radius: 0 4px 4px 0;
+  box-shadow: inset 0 2px 0 var(--mark-milestone), inset -2px 0 0 var(--mark-milestone), inset 0 -2px 0 var(--mark-milestone), 0 0 0 2px var(--surface);
+}
+table.cal .h-day th.today { background: var(--mark-today); color: #fff; border-radius: 0 4px 4px 0; }
 table.cal .h-day th.today .dow { color: #fff; opacity: .85; }
 table.cal .h-day th.holiday { color: var(--text-2); }
 table.cal th.sticky {
