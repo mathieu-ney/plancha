@@ -47,7 +47,7 @@ Mesuré sur le code au commit `4d99f9c`. Les causes, par ordre d'importance :
 
 ---
 
-## Lot B — Rendu ligne par ligne
+## Lot B — Rendu ligne par ligne (fait le 16/12/2026, résultats dans PERF.md)
 
 **But** : qu'un clic, une flèche ou un cliquer-glisser ne redessine que les lignes concernées. Cible : interactions < 50 ms quelle que soit la taille, cliquer-glisser < 16 ms par pas.
 

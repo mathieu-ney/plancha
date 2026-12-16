@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
 import {
   addGenericResourceWithCell,
   clearPlanned,
@@ -31,14 +31,17 @@ import {
   fmtNum,
   parseRowKey,
   useCalendarWindow,
+  useCellTitles,
   useDayInfo,
+  useStableEvents,
   useFitWeeks,
   useGrouping,
   useWeekArrowKeys,
+  type DayInfoFns,
 } from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
 import { StatusPill } from '../ui/statusPill'
-import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
+import { useGridClipboard, useGridSelection, useRowSelection, type GridSelection } from '../ui/gridSelection'
 import { Hint } from '../ui/components'
 import { Modal } from '../ui/modal'
 
@@ -62,11 +65,8 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   const { project, phases } = settings
   const { setStart, days, today, start, setWeeks } = useCalendarWindow(project)
   const dayInfo = useDayInfo(days, holidays, today)
-  const dayClass = dayInfo.dayClass
   const [grouping, setGrouping] = useGrouping()
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
-  const [editing, setEditing] = useState<string | null>(null)
-  const [editInit, setEditInit] = useState<string | undefined>(undefined)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   // Ressources ajoutées à la main dans un groupe (rôle ou prestation) : existantes, ou
   // nouvelles (`new:rôle:n`), créées en base seulement à la première charge saisie.
@@ -144,16 +144,6 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
     return m
   }, [cal.absences])
-  /** Total des absences d'une ressource dans la version, dont celles saisies à la main. */
-  const absenceTotal = (resId: string) => {
-    let all = 0
-    let manual = 0
-    for (const a of absences.get(resId)?.values() ?? []) {
-      all += a.days
-      if (a.manual) manual += a.days
-    }
-    return { all, manual }
-  }
   /** Taux de congés d'un couple : celui de sa dernière répartition, sinon celui du projet. */
   const pairRate = (phaseId: string, roleId: string) =>
     cal.allocations.find((a) => a.phase_id === phaseId && a.role_id === roleId)?.leave_rate ?? project.leave_rate
@@ -263,7 +253,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   // Regroupement par prestation : prestations de la version, dans l'ordre des phases ; dans chacune,
   // les ressources génériques qui y portent de la charge, rangées par rôle.
   const roleOrder = new Map(settings.roles.map((r, i) => [r.role.id, i]))
-  const roleById = new Map(settings.roles.map((r) => [r.role.id, r.role]))
+  const roleById = useMemo(() => new Map(settings.roles.map((r) => [r.role.id, r.role])), [settings.roles])
   const prestaGroups = phases.flatMap((ph) =>
     prestations
       .filter((p) => p.phase_id === ph.id)
@@ -285,8 +275,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   )
 
   const commit = async (res: GenericResource, date: IsoDate, raw: string, scope: string | null = null) => {
-    setEditing(null)
-    setEditInit(undefined)
+    sel.stopEdit()
     setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
     // « C » = 1 j de congé, « 0,5C » = 0,5 j (SPEC 1.5).
     const leave = /^\s*(\d+(?:[.,]\d+)?)?\s*c\s*$/i.exec(raw)
@@ -323,7 +312,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     try {
       const msg = await setPlannedCell(version.id, res.id, date, v, scope ?? null)
       if (msg) {
-        setLastImputation(new Map(lastImputation).set(`${res.id}|${date}`, msg))
+        setLastImputation((li) => new Map(li).set(`${res.id}|${date}`, msg))
         showToast(`${res.label}, ${fmtShort(date)} : ${msg}`)
       }
     } catch (e) {
@@ -377,7 +366,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     }
   }
   const sel = useGridSelection(rowKeys, days)
-  useWeekArrowKeys(start, setStart, sel.cells().length === 0)
+  useWeekArrowKeys(start, setStart, () => sel.cells().length === 0)
   useFitWeeks(sel.wrapRef, setWeeks, `${grouping}|${rowKeys.length}|${days.length}`)
   const cellValue = (resId: string, d: IsoDate, scope: string | null = null) => {
     const parts = cells.get(`${resId}|${d}`)
@@ -427,20 +416,10 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
     restore: (snap) => restorePlannedCells(version.id, snap),
     edit: (row, d, initial) => {
       if (parseRowKey(row).kind !== 'g' || !editable || holidays.has(d)) return
-      setEditInit(initial)
-      setEditing(`${row}|${d}`)
+      sel.startEdit(row, d, initial)
     },
     track: (p) => p,
   })
-  const cellSel = (row: string, col: string) =>
-    `${sel.isSelected(row, col) ? ' sel' + sel.edges(row, col) : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
-  const cellEvents = (row: string, col: string) => ({
-    onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
-    onMouseEnter: () => sel.cellEnter({ row, col }),
-    'data-row': row,
-    'data-col': col,
-  })
-
   /** Cellules de la ligne de groupe : charge par semaine (rôle ou prestation), écart à la version comparée. */
   const weekCells = (id: string) =>
     weeks.map((w) => {
@@ -468,118 +447,34 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       )
     })
 
-  /** Ligne d'une ressource générique ; `scope` : prestation du groupe (regroupement par prestation). */
-  const renderResource = (res: GenericResource, scope: string | null) => {
-    const rowKey = scope ? `g:${res.id}@${scope}` : `g:${res.id}`
-    const leave = absenceTotal(res.id)
-    return (
-      <tr key={rowKey} className="res-row">
-        <th
-          className="sticky selectable"
-          onClick={(e) => (e.target as HTMLElement).closest('input, button') === null && sel.selectRow(rowKey, e)}
-          title={
-            res.id.startsWith('new:')
-              ? undefined
-              : `${res.label} · absences : ${fmtNum(leave.all)} j${leave.manual ? ` (dont ${fmtNum(leave.manual)} j saisis à la main)` : ''}`
-          }
-        >
-          <span className="res-label">
-            {scope && <span className="role-tag">{roleById.get(res.role_id)?.code}</span>}
-            {res.label}
-            {res.id.startsWith('new:') && <span className="chip accent">nouvelle</span>}
-          </span>
-          {res.id.startsWith('new:') && (
-            <span className="absence muted" title="Saisissez une charge pour la créer ; sans charge, elle disparaît">
-              à charger
-              <button type="button" className="btn ghost small" title="Retirer" onClick={() => dropExtra(res.id)}>
-                ✕
-              </button>
-            </span>
-          )}
-        </th>
-        {days.map((d) => {
-          const k = `${res.id}|${d}`
-          const parts = cells.get(k)
-          const v = cellValue(res.id, d, scope)
-          const absent = absences.get(res.id)?.get(d)
-          const tip = [
-            `${res.label} · ${dayInfo.fmtShort(d)}`,
-            ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
-            absent ? `Congé : ${fmtNum(absent.days)} j (${absent.manual ? 'saisi à la main' : 'calculé par la répartition'})` : '',
-            lastImputation.get(k) ? `Dernière retouche : ${lastImputation.get(k)}` : '',
-          ]
-            .filter(Boolean)
-            .join('\n')
-          const blocked = holidays.has(d)
-          const cls = [
-            'cell',
-            dayClass(d),
-            v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
-            absent ? `absent${absent.manual ? ' manual' : ''}` : '',
-            editable && !blocked ? 'editable' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')
-          if (editing === `${rowKey}|${d}`) {
-            return (
-              <td key={d} className={cls}>
-                <input
-                  autoFocus
-                  className="cell-input"
-                  defaultValue={editInit ?? (v ? fmtNum(v) : '')}
-                  aria-label={`${res.label} ${dayInfo.fmtShort(d)}`}
-                  onBlur={(e) => e.currentTarget.dataset.done || commit(res, d, e.target.value, scope)}
-                  onKeyDown={(e) => {
-                    e.stopPropagation()
-                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                    // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
-                    if (e.key.startsWith('Arrow')) {
-                      e.preventDefault()
-                      e.currentTarget.dataset.done = '1'
-                      commit(res, d, e.currentTarget.value, scope)
-                      sel.navKey(e)
-                    }
-                    if (e.key === 'Escape') {
-                      setEditing(null)
-                      setEditInit(undefined)
-                      sel.wrapRef.current?.focus({ preventScroll: true })
-                    }
-                  }}
-                  onFocus={(e) =>
-                    editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
-                  }
-                />
-              </td>
-            )
-          }
-          return (
-            <td
-              key={d}
-              className={`${cls}${cellSel(rowKey, d)}`}
-              title={tip}
-              {...cellEvents(rowKey, d)}
-              onClick={(e) => {
-                    // Simple clic sur une seule cellule : saisie directe (Maj, Ctrl et le glisser gardent la sélection).
-                    if (e.shiftKey || e.ctrlKey || e.metaKey || sel.cells().length !== 1 || !editable || blocked) return
-                    setEditInit(undefined)
-                    setEditing(`${rowKey}|${d}`)
-                  }}
-            >
-              {v > 0 ? (
-                fmtNum(v)
-              ) : absent ? (
-                <span className="leave">{absent.days >= 1 ? 'C' : `${fmtNum(absent.days)}C`}</span>
-              ) : blocked ? (
-                ''
-              ) : (
-                <span className="dot">·</span>
-              )}
-            </td>
-          )
-        })}
-      </tr>
-    )
+  // ── Lignes de ressources (composants mémorisés) ──
+  const view = useMemo<ResourceRowView>(
+    () => ({ days, cells, absences, holidays, editable, dayInfo, roleById }),
+    [days, cells, absences, holidays, editable, dayInfo, roleById],
+  )
+  const ev = useStableEvents<ResourceRowEvents>({ commit, dropExtra })
+  const resourceRow = (res: GenericResource, scope: string | null) => (
+    <ResourceRow key={scope ? `g:${res.id}@${scope}` : `g:${res.id}`} res={res} scope={scope} view={view} ev={ev} sel={sel} />
+  )
+
+  /** Infobulle d'une case, calculée au survol (et non à chaque rendu). */
+  const cellTitle = (row: string, d: IsoDate): string | undefined => {
+    const r = parseRowKey(row)
+    const res = r.kind === 'g' ? resourceOf(r.id) : undefined
+    if (!res) return undefined
+    const k = `${res.id}|${d}`
+    const parts = cells.get(k)
+    const absent = absences.get(res.id)?.get(d)
+    return [
+      `${res.label} · ${dayInfo.fmtShort(d)}`,
+      ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
+      absent ? `Congé : ${fmtNum(absent.days)} j (${absent.manual ? 'saisi à la main' : 'calculé par la répartition'})` : '',
+      lastImputation.get(k) ? `Dernière retouche : ${lastImputation.get(k)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
   }
+  useCellTitles(sel.wrapRef, cellTitle)
 
   const spreadPresta = spreading ? prestaById.get(spreading) : undefined
 
@@ -750,7 +645,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                     </th>
                     {weekCells(role.id)}
                   </tr>
-                  {resources.map((res) => renderResource(res, null))}
+                  {resources.map((res) => resourceRow(res, null))}
                   {!folded && editable && (
                     <AddResourceRow
                       empty={false}
@@ -861,7 +756,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
                       </th>
                       {weekCells(g.presta.id)}
                     </tr>
-                    {!folded && g.resources.map((res) => renderResource(res, g.presta.id))}
+                    {!folded && g.resources.map((res) => resourceRow(res, g.presta.id))}
                     {!folded && editable && (
                       <AddResourceRow
                         empty={g.resources.length === 0}
@@ -938,6 +833,150 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
   )
 }
 
+
+// ───────────── Ligne d'une ressource générique ─────────────
+
+/** Données affichées par les lignes, en un objet mémorisé (voir StaffingScreen, RowView). */
+type ResourceRowView = {
+  days: IsoDate[]
+  /** Charge par cellule : ressource|date → prestation → jours. */
+  cells: Map<string, Map<string, number>>
+  absences: Map<string, Map<IsoDate, { days: number; manual: boolean }>>
+  holidays: Set<IsoDate>
+  editable: boolean
+  dayInfo: DayInfoFns
+  roleById: Map<string, { code: string }>
+}
+type ResourceRowEvents = {
+  commit: (res: GenericResource, date: IsoDate, raw: string, scope: string | null) => void
+  dropExtra: (id: string) => void
+}
+
+/** Ligne d'une ressource générique ; `scope` : prestation du groupe (regroupement par prestation). */
+const ResourceRow = memo(function ResourceRow({
+  res,
+  scope,
+  view,
+  ev,
+  sel,
+}: {
+  res: GenericResource
+  scope: string | null
+  view: ResourceRowView
+  ev: ResourceRowEvents
+  sel: GridSelection
+}) {
+  const { days, cells, absences, holidays, editable, dayInfo } = view
+  const rowKey = scope ? `g:${res.id}@${scope}` : `g:${res.id}`
+  const rs = useRowSelection(sel, rowKey)
+  let leaveAll = 0
+  let leaveManual = 0
+  for (const a of absences.get(res.id)?.values() ?? []) {
+    leaveAll += a.days
+    if (a.manual) leaveManual += a.days
+  }
+  const cellValue = (d: IsoDate) => {
+    const parts = cells.get(`${res.id}|${d}`)
+    return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
+  }
+  return (
+    <tr className="res-row">
+      <th
+        className="sticky selectable"
+        onClick={(e) => (e.target as HTMLElement).closest('input, button') === null && sel.selectRow(rowKey, e)}
+        title={
+          res.id.startsWith('new:')
+            ? undefined
+            : `${res.label} · absences : ${fmtNum(leaveAll)} j${leaveManual ? ` (dont ${fmtNum(leaveManual)} j saisis à la main)` : ''}`
+        }
+      >
+        <span className="res-label">
+          {scope && <span className="role-tag">{view.roleById.get(res.role_id)?.code}</span>}
+          {res.label}
+          {res.id.startsWith('new:') && <span className="chip accent">nouvelle</span>}
+        </span>
+        {res.id.startsWith('new:') && (
+          <span className="absence muted" title="Saisissez une charge pour la créer ; sans charge, elle disparaît">
+            à charger
+            <button type="button" className="btn ghost small" title="Retirer" onClick={() => ev.dropExtra(res.id)}>
+              ✕
+            </button>
+          </span>
+        )}
+      </th>
+      {days.map((d) => {
+        const v = cellValue(d)
+        const absent = absences.get(res.id)?.get(d)
+        const blocked = holidays.has(d)
+        const cls = [
+          'cell',
+          dayInfo.dayClass(d),
+          v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
+          absent ? `absent${absent.manual ? ' manual' : ''}` : '',
+          editable && !blocked ? 'editable' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+        if (rs.editing === d) {
+          return (
+            <td key={d} className={cls}>
+              <input
+                autoFocus
+                className="cell-input"
+                defaultValue={rs.editInit ?? (v ? fmtNum(v) : '')}
+                aria-label={`${res.label} ${dayInfo.fmtShort(d)}`}
+                onBlur={(e) => e.currentTarget.dataset.done || ev.commit(res, d, e.target.value, scope)}
+                onKeyDown={(e) => {
+                  e.stopPropagation()
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
+                  if (e.key.startsWith('Arrow')) {
+                    e.preventDefault()
+                    e.currentTarget.dataset.done = '1'
+                    ev.commit(res, d, e.currentTarget.value, scope)
+                    sel.navKey(e)
+                  }
+                  if (e.key === 'Escape') {
+                    sel.stopEdit()
+                    sel.wrapRef.current?.focus({ preventScroll: true })
+                  }
+                }}
+                onFocus={(e) =>
+                  rs.editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
+                }
+              />
+            </td>
+          )
+        }
+        return (
+          <td
+            key={d}
+            className={`${cls}${rs.cls(d)}`}
+            onMouseDown={(e) => sel.cellDown({ row: rowKey, col: d }, e)}
+            onMouseEnter={() => sel.cellEnter({ row: rowKey, col: d })}
+            data-row={rowKey}
+            data-col={d}
+            onClick={(e) => {
+              // Simple clic sur une seule cellule : saisie directe (Maj, Ctrl et le glisser gardent la sélection).
+              if (e.shiftKey || e.ctrlKey || e.metaKey || sel.cells().length !== 1 || !editable || blocked) return
+              sel.startEdit(rowKey, d)
+            }}
+          >
+            {v > 0 ? (
+              fmtNum(v)
+            ) : absent ? (
+              <span className="leave">{absent.days >= 1 ? 'C' : `${fmtNum(absent.days)}C`}</span>
+            ) : blocked ? (
+              ''
+            ) : (
+              <span className="dot">·</span>
+            )}
+          </td>
+        )
+      })}
+    </tr>
+  )
+})
 
 type Phase = ProjectSettings['phases'][number]
 type SpreadState = 'auto' | 'manual' | 'stale' | undefined

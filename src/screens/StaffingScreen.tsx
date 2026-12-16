@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type MouseEvent } from 'react'
+import { Fragment, memo, useMemo, useState, type MouseEvent } from 'react'
 import {
   assignGeneric,
   getProjectSettings,
@@ -40,15 +40,18 @@ import {
   fmtNum,
   parseRowKey,
   useCalendarWindow,
+  useCellTitles,
   useDayInfo,
+  useStableEvents,
   useFitWeeks,
   useGrouping,
   useWeekArrowKeys,
+  type DayInfoFns,
 } from '../ui/calendarUtils'
 import { SelectionBar } from '../ui/grid'
 import { Modal } from '../ui/modal'
 import { StatusPill } from '../ui/statusPill'
-import { useGridClipboard, useGridSelection } from '../ui/gridSelection'
+import { useGridClipboard, useGridSelection, useRowSelection, type GridSelection } from '../ui/gridSelection'
 import { friendlyError } from '../data'
 import { useQuery } from '../ui/hooks'
 
@@ -120,8 +123,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const dayClass = dayInfo.dayClass
   const [scale, setScale] = useState<Scale>('day')
   const [grouping, setGrouping] = useGrouping()
-  const [editing, setEditing] = useState<string | null>(null)
-  const [editInit, setEditInit] = useState<string | undefined>(undefined)
   const [saving, setSaving] = useState(0)
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [assigning, setAssigning] = useState<Assigning | null>(null)
@@ -151,118 +152,15 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const roleOfPerson = useMemo(() => new Map(members.map((m) => [m.person.id, m.role_id])), [members])
 
   // ── Agrégats par jour ──
-  const model = useMemo(() => {
-    const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v)
-    const addPart = (m: Map<string, Map<string, number>>, k: string, p: string, v: number) => {
-      const parts = m.get(k) ?? new Map<string, number>()
-      parts.set(p, (parts.get(p) ?? 0) + v)
-      m.set(k, parts)
-    }
-    // État des semaines de réalisé : personne|lundi.
-    const weekState = new Map<string, WeekState>(
-      staffing.weeks.map((w) => [`${w.person_id}|${w.week_start}`, 'entered']),
-    )
-    // Une semaine passée saisie montre le réalisé ; sinon (proposée, ou pas encore terminée), le staffing.
-    const showsActual = (personId: string, d: IsoDate) =>
-      isActualDay(d, frontier) && weekState.has(`${personId}|${mondayOf(d)}`)
-    const rawParts = new Map<string, Map<string, number>>() // personne|date → prestation → j staffés
-    const staffedParts = new Map<string, Map<string, number>>() // personne|date → prestation → j affichés
-    const covered = new Map<string, number>() // générique|date|prestation → j
-    const covers = new Map<string, Set<string>>() // personne|date → ressources couvertes
-    const roleStaffed = new Map<string, number>() // rôle|date
-    const rolePhaseStaffed = new Map<string, number>() // rôle|phase
-    const prestaStaffed = new Map<string, number>() // prestation|date
-    const personPresta = new Set<string>() // personne|prestation (chargée au moins un jour)
-    const shown = (personId: string, prestationId: string, date: IsoDate, days: number) => {
-      const role = roleOfPerson.get(personId)
-      addPart(staffedParts, `${personId}|${date}`, prestationId, days)
-      if (role) add(roleStaffed, `${role}|${date}`, days)
-      add(prestaStaffed, `${prestationId}|${date}`, days)
-      add(prestaStaffed, `${prestaById.get(prestationId)?.phase_id}|${date}`, days) // total de la phase
-      personPresta.add(`${personId}|${prestationId}`)
-    }
-    for (const s of staffing.staffed) {
-      if (s.generic_resource_id) {
-        add(covered, `${s.generic_resource_id}|${s.date}|${s.prestation_id}`, s.days)
-        const k = `${s.person_id}|${s.date}`
-        covers.set(k, (covers.get(k) ?? new Set()).add(s.generic_resource_id))
-      }
-      const role = roleOfPerson.get(s.person_id)
-      if (role) add(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
-      addPart(rawParts, `${s.person_id}|${s.date}`, s.prestation_id, s.days)
-      if (!showsActual(s.person_id, s.date)) shown(s.person_id, s.prestation_id, s.date, s.days)
-    }
-    for (const a of staffing.actual) {
-      if (showsActual(a.person_id, a.date)) shown(a.person_id, a.prestation_id, a.date, a.days)
-    }
-    const rolePlan = new Map<string, number>() // rôle|date
-    const remaining = new Map<string, number>() // générique|date
-    const remainingTotal = new Map<string, number>() // générique
-    const span = new Map<string, { first: IsoDate; last: IsoDate }>() // générique : arrivée, sortie
-    const prestaPlan = new Map<string, number>() // prestation|date
-    const remainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j
-    const remainingByPresta = new Map<string, number>() // générique|prestation
-    for (const p of staffing.planned) {
-      const g = resById.get(p.generic_resource_id)
-      if (!g) continue
-      const sp = span.get(g.id)
-      span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
-      const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
-      add(rolePlan, `${g.role_id}|${p.date}`, p.days)
-      add(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
-      add(prestaPlan, `${prestaById.get(p.prestation_id)?.phase_id}|${p.date}`, p.days) // total de la phase
-      if (left > 0.001) {
-        add(remaining, `${g.id}|${p.date}`, left)
-        add(remainingTotal, g.id, left)
-        const parts = remainingParts.get(`${g.id}|${p.date}`) ?? new Map<string, number>()
-        parts.set(p.prestation_id, (parts.get(p.prestation_id) ?? 0) + left)
-        remainingParts.set(`${g.id}|${p.date}`, parts)
-        add(remainingByPresta, `${g.id}|${p.prestation_id}`, left)
-      }
-    }
-    const rolePhasePlan = new Map<string, number>()
-    for (const l of staffing.lines) {
-      if (!inRef.has(l.prestation_id)) continue
-      add(rolePhasePlan, `${l.role_id}|${prestaById.get(l.prestation_id)?.phase_id}`, l.days)
-    }
-    const timeOff = new Map(staffing.timeOff.map((t) => [`${t.person_id}|${t.date}`, t.days]))
-    const elsewhere = new Map(staffing.elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days]))
-    return {
-      staffedParts,
-      rawParts,
-      weekState,
-      covers,
-      roleStaffed,
-      rolePlan,
-      remaining,
-      remainingTotal,
-      span,
-      rolePhasePlan,
-      rolePhaseStaffed,
-      prestaPlan,
-      prestaStaffed,
-      personPresta,
-      remainingParts,
-      remainingByPresta,
-      timeOff,
-      elsewhere,
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [staffing, prestaById, resById, roleOfPerson, inRef, frontier])
+  const model = useMemo(
+    () => buildModel(staffing, prestaById, resById, roleOfPerson, inRef, frontier),
+    [staffing, prestaById, resById, roleOfPerson, inRef, frontier],
+  )
 
-  /** Charge affichée : réalisé sur une semaine passée saisie ou validée, staffing sinon. */
-  const staffedOn = (personId: string, d: IsoDate, scope: string | null = null) => {
-    const parts = model.staffedParts.get(`${personId}|${d}`)
-    return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
-  }
-  /** Charge staffée (repère du réalisé). */
-  const rawStaffedOn = (personId: string, d: IsoDate, scope: string | null = null) => {
-    const parts = model.rawParts.get(`${personId}|${d}`)
-    return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
-  }
+  const staffedOn = (personId: string, d: IsoDate, scope: string | null = null) => staffedOnM(model, personId, d, scope)
+  const rawStaffedOn = (personId: string, d: IsoDate, scope: string | null = null) => rawStaffedOnM(model, personId, d, scope)
   const weekStateOf = (personId: string, d: IsoDate): WeekState => model.weekState.get(`${personId}|${dayInfo.mondayOf(d)}`) ?? 'suggested'
-  const remainingOn = (genericId: string, d: IsoDate, scope: string | null = null) =>
-    scope ? (model.remainingParts.get(`${genericId}|${d}`)?.get(scope) ?? 0) : (model.remaining.get(`${genericId}|${d}`) ?? 0)
+  const remainingOn = (genericId: string, d: IsoDate, scope: string | null = null) => remainingOnM(model, genericId, d, scope)
 
   // ── Colonnes ──
   const projectDays = useMemo(
@@ -306,7 +204,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   // Regroupement par prestation : prestations de la référence, dans l'ordre des phases. Dans chacune :
   // les personnes staffées dessus ou dont le rôle y a une ligne de charge, puis le reste à pourvoir.
   const roleOrder = new Map(settings.roles.map((r, i) => [r.role.id, i]))
-  const roleById = new Map(settings.roles.map((r) => [r.role.id, r.role]))
+  const roleById = useMemo(() => new Map(settings.roles.map((r) => [r.role.id, r.role])), [settings.roles])
   const prestaGroups = phases.flatMap((ph) =>
     prestations
       .filter((p) => p.phase_id === ph.id && inRef.has(p.id))
@@ -368,8 +266,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   }
 
   const commit = (m: Member, d: IsoDate, raw: string, scope: string | null = null) => {
-    setEditing(null)
-    setEditInit(undefined)
+    sel.stopEdit()
     setTimeout(() => sel.wrapRef.current?.focus({ preventScroll: true }))
     // « C » = 1 j de congé, « 0,5C » = 0,5 j, « 0C » retire le congé : sur la sélection, annulable par Ctrl + Z.
     const leave = /^\s*(\d+(?:[.,]\d+)?)?\s*c\s*$/i.exec(raw)
@@ -397,7 +294,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     }
     void write(setStaffedCell(projectId, m.person.id, d, v, only || null), (msg) => {
       if (!msg) return
-      setLastImputation(new Map(lastImputation).set(`${m.person.id}|${d}`, msg))
+      setLastImputation((li) => new Map(li).set(`${m.person.id}|${d}`, msg))
       showToast(`${name(m)}, ${fmtShort(d)} : ${msg}`)
     })
   }
@@ -462,7 +359,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   }
   const colKeys = scale === 'day' ? days : (buckets?.periods.map((p) => p.key) ?? [])
   const sel = useGridSelection(rowKeys, colKeys)
-  useWeekArrowKeys(start, setStart, scale === 'day' && sel.cells().length === 0)
+  useWeekArrowKeys(start, setStart, scale === 'day' && (() => sel.cells().length === 0))
   useFitWeeks(sel.wrapRef, setWeeks, `${scale}|${grouping}|${rowKeys.length}|${days.length}`)
   const dayValue = (row: string, d: IsoDate) => {
     const { kind, id, scope } = parseRowKey(row)
@@ -526,8 +423,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
     edit: (row, col, initial) => {
       if (parseRowKey(row).kind !== 'p' || scale !== 'day' || holidays.has(col)) return
       if (!isPast(col) && !ref) return
-      setEditInit(initial)
-      setEditing(`${row}|${col}`)
+      sel.startEdit(row, col, initial)
     },
     track: async (p) => {
       setSaving((n) => n + 1)
@@ -538,15 +434,6 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       }
     },
   })
-  const cellSel = (row: string, col: string) =>
-    `${sel.isSelected(row, col) ? ' sel' + sel.edges(row, col) : ''}${sel.isActive(row, col) ? ' active-cell' : ''}`
-  const cellEvents = (row: string, col: string) => ({
-    onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
-    onMouseEnter: () => sel.cellEnter({ row, col }),
-    'data-row': row,
-    'data-col': col,
-  })
-
   /** Cellules d'une ligne de groupe (rôle ou prestation) : prévu, écart au staffé. */
   const dayWeeks = useMemo(() => weeksOf(days), [days])
   const groupCells = (line: string, planOf: (d: IsoDate) => number, staffedOf: (d: IsoDate) => number) =>
@@ -601,206 +488,90 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           )
         })
 
-  /** Ligne d'une personne ; `scope` : prestation du groupe (regroupement par prestation). */
-  const renderPerson = (m: Member, scope: string | null) => {
-    const rowKey = scope ? `p:${m.person.id}@${scope}` : `p:${m.person.id}`
-    const open = () => setDetail({ kind: 'person', id: m.person.id })
-    const on = detail?.kind === 'person' && detail.id === m.person.id
-    return (
-      <tr key={rowKey} className={`res-row person-row${on ? ' detail-on' : ''}`}>
-        <th
-          className="sticky selectable"
-          title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}
-          onClick={(e) => !(e.target as HTMLElement).closest('button') && sel.selectRow(rowKey, e)}
-        >
-          <span className="res-label">
-            {scope && <span className="role-tag">{roleById.get(m.role_id)?.code}</span>}
-            <button type="button" className="res-open" title="Détail par projet et par prestation" onClick={open}>
-              {name(m)}
-            </button>
-          </span>
-          {!m.person.active && <span className="chip">inactif</span>}
-          {m.other_projects.length > 0 && (
-            <button type="button" className="elsewhere-tag" title={`Aussi sur : ${m.other_projects.join(', ')} · voir le détail`} onClick={open}>
-              +{m.other_projects.length} projet
-            </button>
-          )}
-        </th>
-        {scale === 'day'
-          ? days.map((d) => {
-              const k = `${m.person.id}|${d}`
-              const parts = model.staffedParts.get(k)
-              const v = staffedOn(m.person.id, d, scope)
-              const off = model.timeOff.get(k) ?? 0
-              const other = model.elsewhere.get(k) ?? 0
-              // Réalisé : semaine terminée ; un congé ne bloque pas (on peut avoir travaillé un jour posé).
-              const past = isPast(d)
-              const state = past ? weekStateOf(m.person.id, d) : null
-              const planned = past ? rawStaffedOn(m.person.id, d, scope) : 0
-              const differs = state !== null && state !== 'suggested' && Math.abs(v - planned) > 0.001
-              const blocked = holidays.has(d) || (!past && off >= 1)
-              const editable = !holidays.has(d) && (past || !!ref)
-              const tip = [
-                `${name(m)} · ${dayInfo.fmtShort(d)}${state ? ` · réalisé ${STATE_LABEL[state]}` : ''}`,
-                ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
-                differs ? `Staffé : ${fmtNum(planned)} j` : '',
-                state === 'entered' ? 'Clic droit : revenir au staffing' : '',
-                past ? (isUnchecked(d) ? 'Réalisé non vérifié' : 'Réalisé vérifié') : '',
-                model.covers.get(k)?.size
-                  ? `Remplace : ${[...model.covers.get(k)!].map((g) => resById.get(g)?.label).join(', ')}`
-                  : '',
-                off ? `Congé : ${fmtNum(off)} j` : '',
-                other ? `Autres projets : ${fmtNum(other)} j${v + other > 1 ? ' (surcharge)' : ''}` : '',
-                lastImputation.get(k) ? `Dernière saisie : ${lastImputation.get(k)}` : '',
-              ]
-                .filter(Boolean)
-                .join('\n')
-              const cls = [
-                'cell',
-                dayClass(d),
-                v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
-                off ? 'absent' : '',
-                other ? 'elsewhere' : '',
-                v + other > 1 ? 'over' : '',
-                editable && !blocked ? 'editable' : '',
-                state ? `actual ${state}` : '',
-                differs ? 'differs' : '',
-                past && isUnchecked(d) ? 'unchecked' : '',
-                d === frontier ? 'frontier' : '',
-              ]
-                .filter(Boolean)
-                .join(' ')
-              if (editing === `${rowKey}|${d}`) {
-                return (
-                  <td key={d} className={cls}>
-                    <input
-                      autoFocus
-                      className="cell-input"
-                      defaultValue={
-                        editInit ?? (v ? fmtNum(v) : '')
-                      }
-                      aria-label={`${name(m)} ${dayInfo.fmtShort(d)}`}
-                      onBlur={(e) => e.currentTarget.dataset.done || commit(m, d, e.target.value, scope)}
-                      onKeyDown={(e) => {
-                        e.stopPropagation()
-                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                        // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
-                        if (e.key.startsWith('Arrow')) {
-                          e.preventDefault()
-                          e.currentTarget.dataset.done = '1'
-                      commit(m, d, e.currentTarget.value, scope)
-                          sel.navKey(e)
-                        }
-                        if (e.key === 'Escape') {
-                          setEditing(null)
-                          setEditInit(undefined)
-                          sel.wrapRef.current?.focus({ preventScroll: true })
-                        }
-                      }}
-                      onFocus={(e) =>
-                        editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
-                      }
-                    />
-                  </td>
-                )
-              }
-              return (
-                <td
-                  key={d}
-                  className={`${cls}${cellSel(rowKey, d)}`}
-                  title={tip}
-                  {...cellEvents(rowKey, d)}
-                  onClick={(e) => {
-                    // Simple clic sur une seule cellule : saisie directe (Maj, Ctrl et le glisser gardent la sélection).
-                    if (e.shiftKey || e.ctrlKey || e.metaKey || sel.cells().length !== 1 || !editable || blocked) return
-                    setEditInit(undefined)
-                    setEditing(`${rowKey}|${d}`)
-                  }}
-                  onContextMenu={past && !holidays.has(d) ? (e) => openPersonMenu(e, m, d) : undefined}
-                >
-                  {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
-                </td>
-              )
-            })
-          : buckets!.periods.map((p) => {
-              const v = sumOver(rowKey, p.key, (d) => staffedOn(m.person.id, d, scope))
-              return (
-                <td
-                  key={p.key}
-                  className={`cell agg-cell${cellSel(rowKey, p.key)}`}
-                  {...cellEvents(rowKey, p.key)}
-                >
-                  {v ? fmtNum(v) : ''}
-                </td>
-              )
-            })}
-      </tr>
-    )
-  }
+  // ── Lignes de personnes et de ressources génériques (composants mémorisés) ──
+  const view = useMemo<RowView>(
+    () => ({
+      scale,
+      days,
+      periods: buckets?.periods ?? [],
+      periodSums,
+      model,
+      holidays,
+      frontier,
+      checked,
+      refNumber: ref ? ref.number : null,
+      prestaById,
+      roleById,
+      dayInfo,
+    }),
+    [scale, days, buckets, periodSums, model, holidays, frontier, checked, ref, prestaById, roleById, dayInfo],
+  )
+  const ev = useStableEvents<RowEvents>({
+    commit,
+    openPersonMenu,
+    openDetail: (kind, id) => setDetail({ kind, id }),
+    openAssign,
+  })
+  const personRow = (m: Member, scope: string | null) => (
+    <PersonRow
+      key={scope ? `p:${m.person.id}@${scope}` : `p:${m.person.id}`}
+      m={m}
+      scope={scope}
+      view={view}
+      ev={ev}
+      sel={sel}
+      detailOn={detail?.kind === 'person' && detail.id === m.person.id}
+    />
+  )
+  const genericRow = (g: StaffingData['resources'][number], scope: string | null, canAssign: boolean) => (
+    <GenericRow
+      key={scope ? `g:${g.id}@${scope}` : `g:${g.id}`}
+      g={g}
+      scope={scope}
+      canAssign={canAssign}
+      view={view}
+      ev={ev}
+      sel={sel}
+      detailOn={detail?.kind === 'generic' && detail.id === g.id}
+    />
+  )
 
-  /** Ligne « à pourvoir » d'une ressource générique ; `scope` : prestation du groupe. */
-  const renderGeneric = (g: StaffingData['resources'][number], scope: string | null, canAssign: boolean) => {
-    const rowKey = scope ? `g:${g.id}@${scope}` : `g:${g.id}`
-                      const sp = model.span.get(g.id)
-    const on = detail?.kind === 'generic' && detail.id === g.id
-    return (
-      <tr key={rowKey} className={`res-row generic-row${on ? ' detail-on' : ''}`}>
-        <th
-          className="sticky selectable"
-          onClick={(e) => !(e.target as HTMLElement).closest('button') && sel.selectRow(rowKey, e)}
-          title={sp ? `Arrivée ${fmtShort(sp.first)} · sortie ${fmtShort(sp.last)} (plan V${ref?.number})` : undefined}
-        >
-          <span className="res-label">
-            {scope && <span className="role-tag">{roleById.get(g.role_id)?.code}</span>}
-            {scope ? (
-              g.label
-            ) : (
-              <button
-                type="button"
-                className="res-open"
-                title="Détail du reste à pourvoir par prestation"
-                onClick={() => setDetail({ kind: 'generic', id: g.id })}
-              >
-                {g.label}
-              </button>
-            )}
-          </span>
-          <span className="muted"> à pourvoir {fmtNum((scope ? model.remainingByPresta.get(`${g.id}|${scope}`) : model.remainingTotal.get(g.id)) ?? 0)} j</span>{' '}
-          {canAssign && (
-            <button type="button" className="btn ghost small" onClick={() => openAssign(g.id)}>
-              Affecter…
-            </button>
-          )}
-        </th>
-        {scale === 'day'
-          ? days.map((d) => {
-              const v = remainingOn(g.id, d, scope)
-              return (
-                <td
-                  key={d}
-                  className={`cell todo ${dayClass(d)}${cellSel(rowKey, d)}`}
-                  {...cellEvents(rowKey, d)}
-                  title={v ? `${g.label} · ${dayInfo.fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined}
-                >
-                  {v > 0 ? fmtNum(v) : ''}
-                </td>
-              )
-            })
-          : buckets!.periods.map((p) => {
-              const v = sumOver(rowKey, p.key, (d) => remainingOn(g.id, d, scope))
-              return (
-                <td
-                  key={p.key}
-                  className={`cell todo agg-cell${cellSel(rowKey, p.key)}`}
-                  {...cellEvents(rowKey, p.key)}
-                >
-                  {v ? fmtNum(v) : ''}
-                </td>
-              )
-            })}
-      </tr>
-    )
+  /** Infobulle d'une case, calculée au survol (et non à chaque rendu). */
+  const cellTitle = (row: string, d: IsoDate): string | undefined => {
+    if (scale !== 'day') return undefined
+    const { kind, id, scope } = parseRowKey(row)
+    if (kind === 'g') {
+      const v = remainingOn(id, d, scope)
+      return v ? `${resById.get(id)?.label} · ${dayInfo.fmtShort(d)} : ${fmtNum(v)} j à pourvoir` : undefined
+    }
+    const m = personById.get(id)
+    if (kind !== 'p' || !m) return undefined
+    const k = `${m.person.id}|${d}`
+    const parts = model.staffedParts.get(k)
+    const v = staffedOn(m.person.id, d, scope)
+    const off = model.timeOff.get(k) ?? 0
+    const other = model.elsewhere.get(k) ?? 0
+    const past = isPast(d)
+    const state = past ? weekStateOf(m.person.id, d) : null
+    const planned = past ? rawStaffedOn(m.person.id, d, scope) : 0
+    const differs = state !== null && state !== 'suggested' && Math.abs(v - planned) > 0.001
+    return [
+      `${name(m)} · ${dayInfo.fmtShort(d)}${state ? ` · réalisé ${STATE_LABEL[state]}` : ''}`,
+      ...[...(parts ?? [])].map(([pid, x]) => `${prestaById.get(pid)?.label ?? '?'} : ${fmtNum(x)} j`),
+      differs ? `Staffé : ${fmtNum(planned)} j` : '',
+      state === 'entered' ? 'Clic droit : revenir au staffing' : '',
+      past ? (isUnchecked(d) ? 'Réalisé non vérifié' : 'Réalisé vérifié') : '',
+      model.covers.get(k)?.size
+        ? `Remplace : ${[...model.covers.get(k)!].map((g) => resById.get(g)?.label).join(', ')}`
+        : '',
+      off ? `Congé : ${fmtNum(off)} j` : '',
+      other ? `Autres projets : ${fmtNum(other)} j${v + other > 1 ? ' (surcharge)' : ''}` : '',
+      lastImputation.get(k) ? `Dernière saisie : ${lastImputation.get(k)}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
   }
+  useCellTitles(sel.wrapRef, cellTitle)
 
   // ── Volet de détail (personne ou ressource générique) ──
   const phaseOrder = new Map(phases.map((ph, i) => [ph.id, i]))
@@ -1147,8 +918,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                     </th>
                     {groupCells(`r:${role.id}`, (d) => model.rolePlan.get(`${role.id}|${d}`) ?? 0, (d) => model.roleStaffed.get(`${role.id}|${d}`) ?? 0)}
                   </tr>
-                  {people.map((m) => renderPerson(m, null))}
-                  {generics.map((g) => renderGeneric(g, null, people.some((m) => m.person.active)))}
+                  {people.map((m) => personRow(m, null))}
+                  {generics.map((g) => genericRow(g, null, people.some((m) => m.person.active)))}
                   {!folded && people.length === 0 && (
                     <tr className="res-row">
                       <th className="sticky muted">Aucun membre de ce rôle</th>
@@ -1223,10 +994,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
                       </th>
                       {groupCells(`s:${id}`, (d) => model.prestaPlan.get(`${id}|${d}`) ?? 0, (d) => model.prestaStaffed.get(`${id}|${d}`) ?? 0)}
                     </tr>
-                    {!folded && grp.people.map((m) => renderPerson(m, id))}
+                    {!folded && grp.people.map((m) => personRow(m, id))}
                     {!folded &&
                       grp.generics.map((g) =>
-                        renderGeneric(g, id, members.some((m) => m.role_id === g.role_id && m.person.active)),
+                        genericRow(g, id, members.some((m) => m.role_id === g.role_id && m.person.active)),
                       )}
                     {!folded && addPersonRow(id, grp.people)}
                     {!folded && grp.people.length === 0 && grp.generics.length === 0 && !showsPast && (
@@ -1602,6 +1373,346 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
 }
 
 /** Jours de la fenêtre regroupés par semaine (lundi). */
+/** Agrégats par jour du staffing (cases, lignes de groupe, reste à pourvoir). */
+function buildModel(
+  staffing: StaffingData,
+  prestaById: Map<string, PrestationInfo>,
+  resById: Map<string, StaffingData['resources'][number]>,
+  roleOfPerson: Map<string, string>,
+  inRef: Set<string>,
+  frontier: IsoDate,
+) {
+  const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v)
+  const addPart = (m: Map<string, Map<string, number>>, k: string, p: string, v: number) => {
+    const parts = m.get(k) ?? new Map<string, number>()
+    parts.set(p, (parts.get(p) ?? 0) + v)
+    m.set(k, parts)
+  }
+  // État des semaines de réalisé : personne|lundi.
+  const weekState = new Map<string, WeekState>(
+    staffing.weeks.map((w) => [`${w.person_id}|${w.week_start}`, 'entered']),
+  )
+  // Une semaine passée saisie montre le réalisé ; sinon (proposée, ou pas encore terminée), le staffing.
+  const showsActual = (personId: string, d: IsoDate) =>
+    isActualDay(d, frontier) && weekState.has(`${personId}|${mondayOf(d)}`)
+  const rawParts = new Map<string, Map<string, number>>() // personne|date → prestation → j staffés
+  const staffedParts = new Map<string, Map<string, number>>() // personne|date → prestation → j affichés
+  const covered = new Map<string, number>() // générique|date|prestation → j
+  const covers = new Map<string, Set<string>>() // personne|date → ressources couvertes
+  const roleStaffed = new Map<string, number>() // rôle|date
+  const rolePhaseStaffed = new Map<string, number>() // rôle|phase
+  const prestaStaffed = new Map<string, number>() // prestation|date
+  const personPresta = new Set<string>() // personne|prestation (chargée au moins un jour)
+  const shown = (personId: string, prestationId: string, date: IsoDate, days: number) => {
+    const role = roleOfPerson.get(personId)
+    addPart(staffedParts, `${personId}|${date}`, prestationId, days)
+    if (role) add(roleStaffed, `${role}|${date}`, days)
+    add(prestaStaffed, `${prestationId}|${date}`, days)
+    add(prestaStaffed, `${prestaById.get(prestationId)?.phase_id}|${date}`, days) // total de la phase
+    personPresta.add(`${personId}|${prestationId}`)
+  }
+  for (const s of staffing.staffed) {
+    if (s.generic_resource_id) {
+      add(covered, `${s.generic_resource_id}|${s.date}|${s.prestation_id}`, s.days)
+      const k = `${s.person_id}|${s.date}`
+      covers.set(k, (covers.get(k) ?? new Set()).add(s.generic_resource_id))
+    }
+    const role = roleOfPerson.get(s.person_id)
+    if (role) add(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
+    addPart(rawParts, `${s.person_id}|${s.date}`, s.prestation_id, s.days)
+    if (!showsActual(s.person_id, s.date)) shown(s.person_id, s.prestation_id, s.date, s.days)
+  }
+  for (const a of staffing.actual) {
+    if (showsActual(a.person_id, a.date)) shown(a.person_id, a.prestation_id, a.date, a.days)
+  }
+  const rolePlan = new Map<string, number>() // rôle|date
+  const remaining = new Map<string, number>() // générique|date
+  const remainingTotal = new Map<string, number>() // générique
+  const span = new Map<string, { first: IsoDate; last: IsoDate }>() // générique : arrivée, sortie
+  const prestaPlan = new Map<string, number>() // prestation|date
+  const remainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j
+  const remainingByPresta = new Map<string, number>() // générique|prestation
+  for (const p of staffing.planned) {
+    const g = resById.get(p.generic_resource_id)
+    if (!g) continue
+    const sp = span.get(g.id)
+    span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
+    const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
+    add(rolePlan, `${g.role_id}|${p.date}`, p.days)
+    add(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
+    add(prestaPlan, `${prestaById.get(p.prestation_id)?.phase_id}|${p.date}`, p.days) // total de la phase
+    if (left > 0.001) {
+      add(remaining, `${g.id}|${p.date}`, left)
+      add(remainingTotal, g.id, left)
+      const parts = remainingParts.get(`${g.id}|${p.date}`) ?? new Map<string, number>()
+      parts.set(p.prestation_id, (parts.get(p.prestation_id) ?? 0) + left)
+      remainingParts.set(`${g.id}|${p.date}`, parts)
+      add(remainingByPresta, `${g.id}|${p.prestation_id}`, left)
+    }
+  }
+  const rolePhasePlan = new Map<string, number>()
+  for (const l of staffing.lines) {
+    if (!inRef.has(l.prestation_id)) continue
+    add(rolePhasePlan, `${l.role_id}|${prestaById.get(l.prestation_id)?.phase_id}`, l.days)
+  }
+  const timeOff = new Map(staffing.timeOff.map((t) => [`${t.person_id}|${t.date}`, t.days]))
+  const elsewhere = new Map(staffing.elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days]))
+  return {
+    staffedParts,
+    rawParts,
+    weekState,
+    covers,
+    roleStaffed,
+    rolePlan,
+    remaining,
+    remainingTotal,
+    span,
+    rolePhasePlan,
+    rolePhaseStaffed,
+    prestaPlan,
+    prestaStaffed,
+    personPresta,
+    remainingParts,
+    remainingByPresta,
+    timeOff,
+    elsewhere,
+  }
+}
+type Model = ReturnType<typeof buildModel>
+
+/** Charge affichée : réalisé sur une semaine passée saisie ou validée, staffing sinon. */
+function staffedOnM(model: Model, personId: string, d: IsoDate, scope: string | null = null) {
+  const parts = model.staffedParts.get(`${personId}|${d}`)
+  return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
+}
+/** Charge staffée (repère du réalisé). */
+function rawStaffedOnM(model: Model, personId: string, d: IsoDate, scope: string | null = null) {
+  const parts = model.rawParts.get(`${personId}|${d}`)
+  return scope ? (parts?.get(scope) ?? 0) : [...(parts?.values() ?? [])].reduce((a, b) => a + b, 0)
+}
+function remainingOnM(model: Model, genericId: string, d: IsoDate, scope: string | null = null) {
+  return scope ? (model.remainingParts.get(`${genericId}|${d}`)?.get(scope) ?? 0) : (model.remaining.get(`${genericId}|${d}`) ?? 0)
+}
+
+// ───────────── Lignes du calendrier ─────────────
+
+/**
+ * Ce que les lignes de personnes et de ressources génériques affichent, en un objet
+ * mémorisé : une ligne ne se redessine que si ces données, ses propres props ou sa
+ * part de sélection changent (pas à chaque rendu du calendrier).
+ */
+type RowView = {
+  scale: Scale
+  days: IsoDate[]
+  periods: { key: string }[]
+  periodSums: PeriodSums
+  model: Model
+  holidays: Set<IsoDate>
+  frontier: IsoDate
+  checked: IsoDate | null
+  /** Une version de référence existe (le staffing se saisit). */
+  refNumber: number | null
+  prestaById: Map<string, PrestationInfo>
+  roleById: Map<string, { code: string }>
+  dayInfo: DayInfoFns
+}
+
+/** Actions des lignes : fonctions stables qui appellent la dernière version du calendrier. */
+type RowEvents = {
+  commit: (m: Member, d: IsoDate, raw: string, scope: string | null) => void
+  openPersonMenu: (e: MouseEvent, m: Member, d: IsoDate) => void
+  openDetail: (kind: 'person' | 'generic', id: string) => void
+  openAssign: (genericId: string) => void
+}
+
+type RowProps = { view: RowView; ev: RowEvents; sel: GridSelection; detailOn: boolean }
+
+const cellEvents = (sel: GridSelection, row: string, col: string) => ({
+  onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
+  onMouseEnter: () => sel.cellEnter({ row, col }),
+  'data-row': row,
+  'data-col': col,
+})
+
+/** Ligne d'une personne ; `scope` : prestation du groupe (regroupement par prestation). */
+const PersonRow = memo(function PersonRow({ m, scope, view, ev, sel, detailOn }: RowProps & { m: Member; scope: string | null }) {
+  const { scale, days, model, holidays, frontier, checked, dayInfo } = view
+  const rowKey = scope ? `p:${m.person.id}@${scope}` : `p:${m.person.id}`
+  const rs = useRowSelection(sel, rowKey)
+  const open = () => ev.openDetail('person', m.person.id)
+  const isPast = (d: IsoDate) => isActualDay(d, frontier)
+  const isUnchecked = (d: IsoDate) => isPast(d) && (!checked || d > checked)
+  return (
+    <tr className={`res-row person-row${detailOn ? ' detail-on' : ''}`}>
+      <th
+        className="sticky selectable"
+        title={m.other_projects.length ? `Aussi sur : ${m.other_projects.join(', ')}` : undefined}
+        onClick={(e) => !(e.target as HTMLElement).closest('button') && sel.selectRow(rowKey, e)}
+      >
+        <span className="res-label">
+          {scope && <span className="role-tag">{view.roleById.get(m.role_id)?.code}</span>}
+          <button type="button" className="res-open" title="Détail par projet et par prestation" onClick={open}>
+            {name(m)}
+          </button>
+        </span>
+        {!m.person.active && <span className="chip">inactif</span>}
+        {m.other_projects.length > 0 && (
+          <button type="button" className="elsewhere-tag" title={`Aussi sur : ${m.other_projects.join(', ')} · voir le détail`} onClick={open}>
+            +{m.other_projects.length} projet
+          </button>
+        )}
+      </th>
+      {scale === 'day'
+        ? days.map((d) => {
+            const k = `${m.person.id}|${d}`
+            const v = staffedOnM(model, m.person.id, d, scope)
+            const off = model.timeOff.get(k) ?? 0
+            const other = model.elsewhere.get(k) ?? 0
+            // Réalisé : semaine terminée ; un congé ne bloque pas (on peut avoir travaillé un jour posé).
+            const past = isPast(d)
+            const state = past ? (model.weekState.get(`${m.person.id}|${dayInfo.mondayOf(d)}`) ?? 'suggested') : null
+            const planned = past ? rawStaffedOnM(model, m.person.id, d, scope) : 0
+            const differs = state !== null && state !== 'suggested' && Math.abs(v - planned) > 0.001
+            const blocked = holidays.has(d) || (!past && off >= 1)
+            const editable = !holidays.has(d) && (past || view.refNumber !== null)
+            const cls = [
+              'cell',
+              dayInfo.dayClass(d),
+              v >= 1 ? 'full' : v > 0 ? `part q${Math.round(v * 4)}` : 'empty',
+              off ? 'absent' : '',
+              other ? 'elsewhere' : '',
+              v + other > 1 ? 'over' : '',
+              editable && !blocked ? 'editable' : '',
+              state ? `actual ${state}` : '',
+              differs ? 'differs' : '',
+              past && isUnchecked(d) ? 'unchecked' : '',
+              d === frontier ? 'frontier' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+            if (rs.editing === d) {
+              return (
+                <td key={d} className={cls}>
+                  <input
+                    autoFocus
+                    className="cell-input"
+                    defaultValue={rs.editInit ?? (v ? fmtNum(v) : '')}
+                    aria-label={`${name(m)} ${dayInfo.fmtShort(d)}`}
+                    onBlur={(e) => e.currentTarget.dataset.done || ev.commit(m, d, e.target.value, scope)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation()
+                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                      // Flèche : enregistre la saisie et passe à la cellule voisine (comme dans un tableur).
+                      if (e.key.startsWith('Arrow')) {
+                        e.preventDefault()
+                        e.currentTarget.dataset.done = '1'
+                        ev.commit(m, d, e.currentTarget.value, scope)
+                        sel.navKey(e)
+                      }
+                      if (e.key === 'Escape') {
+                        sel.stopEdit()
+                        sel.wrapRef.current?.focus({ preventScroll: true })
+                      }
+                    }}
+                    onFocus={(e) =>
+                      rs.editInit ? e.target.setSelectionRange(e.target.value.length, e.target.value.length) : e.target.select()
+                    }
+                  />
+                </td>
+              )
+            }
+            return (
+              <td
+                key={d}
+                className={`${cls}${rs.cls(d)}`}
+                {...cellEvents(sel, rowKey, d)}
+                onClick={(e) => {
+                  // Simple clic sur une seule cellule : saisie directe (Maj, Ctrl et le glisser gardent la sélection).
+                  if (e.shiftKey || e.ctrlKey || e.metaKey || sel.cells().length !== 1 || !editable || blocked) return
+                  sel.startEdit(rowKey, d)
+                }}
+                onContextMenu={past && !holidays.has(d) ? (e) => ev.openPersonMenu(e, m, d) : undefined}
+              >
+                {v > 0 ? fmtNum(v) : holidays.has(d) ? '' : <span className="dot">·</span>}
+              </td>
+            )
+          })
+        : view.periods.map((p) => {
+            const v = view.periodSums.get(rowKey, p.key, (d) => staffedOnM(model, m.person.id, d, scope))
+            return (
+              <td key={p.key} className={`cell agg-cell${rs.cls(p.key)}`} {...cellEvents(sel, rowKey, p.key)}>
+                {v ? fmtNum(v) : ''}
+              </td>
+            )
+          })}
+    </tr>
+  )
+})
+
+/** Ligne « à pourvoir » d'une ressource générique ; `scope` : prestation du groupe. */
+const GenericRow = memo(function GenericRow({
+  g,
+  scope,
+  canAssign,
+  view,
+  ev,
+  sel,
+  detailOn,
+}: RowProps & { g: StaffingData['resources'][number]; scope: string | null; canAssign: boolean }) {
+  const { scale, days, model, dayInfo } = view
+  const rowKey = scope ? `g:${g.id}@${scope}` : `g:${g.id}`
+  const rs = useRowSelection(sel, rowKey)
+  const sp = model.span.get(g.id)
+  return (
+    <tr className={`res-row generic-row${detailOn ? ' detail-on' : ''}`}>
+      <th
+        className="sticky selectable"
+        onClick={(e) => !(e.target as HTMLElement).closest('button') && sel.selectRow(rowKey, e)}
+        title={sp ? `Arrivée ${fmtShort(sp.first)} · sortie ${fmtShort(sp.last)} (plan V${view.refNumber ?? undefined})` : undefined}
+      >
+        <span className="res-label">
+          {scope && <span className="role-tag">{view.roleById.get(g.role_id)?.code}</span>}
+          {scope ? (
+            g.label
+          ) : (
+            <button
+              type="button"
+              className="res-open"
+              title="Détail du reste à pourvoir par prestation"
+              onClick={() => ev.openDetail('generic', g.id)}
+            >
+              {g.label}
+            </button>
+          )}
+        </span>
+        <span className="muted"> à pourvoir {fmtNum((scope ? model.remainingByPresta.get(`${g.id}|${scope}`) : model.remainingTotal.get(g.id)) ?? 0)} j</span>{' '}
+        {canAssign && (
+          <button type="button" className="btn ghost small" onClick={() => ev.openAssign(g.id)}>
+            Affecter…
+          </button>
+        )}
+      </th>
+      {scale === 'day'
+        ? days.map((d) => {
+            const v = remainingOnM(model, g.id, d, scope)
+            return (
+              <td key={d} className={`cell todo ${dayInfo.dayClass(d)}${rs.cls(d)}`} {...cellEvents(sel, rowKey, d)}>
+                {v > 0 ? fmtNum(v) : ''}
+              </td>
+            )
+          })
+        : view.periods.map((p) => {
+            const v = view.periodSums.get(rowKey, p.key, (d) => remainingOnM(model, g.id, d, scope))
+            return (
+              <td key={p.key} className={`cell todo agg-cell${rs.cls(p.key)}`} {...cellEvents(sel, rowKey, p.key)}>
+                {v ? fmtNum(v) : ''}
+              </td>
+            )
+          })}
+    </tr>
+  )
+})
+
 /** Totaux par colonne agrégée (ligne|colonne), chacun calculé à la première demande. */
 class PeriodSums {
   private sums = new Map<string, number>()

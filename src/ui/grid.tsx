@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { fmtShort, type IsoDate } from '../domain/dates'
 import { describeUnplaced } from '../domain/paste'
 import { fmtNum } from './calendarUtils'
-import { useMarquee, type GridClipboard, type GridSelection, type MarqueeStore } from './gridSelection'
+import { useMarquee, useSelectionVersion, type GridClipboard, type GridSelection, type MarqueeStore } from './gridSelection'
 
 type Preview = Awaited<ReturnType<GridClipboard['previewRepeat']>>
 
@@ -40,7 +40,9 @@ export function SelectionBar({
   const [until, setUntil] = useState<IsoDate | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [busy, setBusy] = useState(false)
-  const { sum, count } = clip.stats
+  // Se redessine à chaque changement de sélection (le calendrier, lui, ne se redessine pas).
+  useSelectionVersion(sel)
+  const { sum, count } = clip.stats()
   const box = <MarqueeBox store={sel.marqueeStore} />
   if (count === 0) return box
 
@@ -60,7 +62,7 @@ export function SelectionBar({
         Somme <strong>{fmtNum(sum)} j</strong>
       </span>
       <span className="muted small">Échap sortir</span>
-      {clip.canRepeat &&
+      {clip.canRepeat() &&
         (until === null ? (
           <button type="button" className="btn small" onClick={() => setUntil(defaultUntil)}>
             Répéter…

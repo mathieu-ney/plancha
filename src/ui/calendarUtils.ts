@@ -119,6 +119,51 @@ export function useDayInfo(days: IsoDate[], holidays: Set<IsoDate>, today: IsoDa
   }, [days, holidays, today])
 }
 
+export type DayInfoFns = ReturnType<typeof useDayInfo>
+
+/**
+ * Fonctions stables (même identité d'un rendu à l'autre) qui appellent toujours la
+ * dernière version reçue : à passer aux lignes mémorisées sans les redessiner.
+ * À n'appeler que dans des gestionnaires d'événements, pas pendant le rendu.
+ */
+export function useStableEvents<T extends object>(fns: T): T {
+  const latest = useRef(fns)
+  useLayoutEffect(() => {
+    latest.current = fns
+  })
+  const [stable] = useState(() => {
+    const out: Record<string, unknown> = {}
+    for (const k of Object.keys(fns))
+      out[k] = (...args: unknown[]) => (latest.current as Record<string, (...a: unknown[]) => unknown>)[k](...args)
+    return out as T
+  })
+  return stable
+}
+
+/**
+ * Infobulles des cases (attribut `title`), calculées au survol par `titleOf`
+ * (clé de ligne, clé de colonne) plutôt qu'à chaque rendu pour chaque case.
+ */
+export function useCellTitles(wrapRef: RefObject<HTMLElement | null>, titleOf: (row: string, col: string) => string | undefined) {
+  const latest = useRef(titleOf)
+  useLayoutEffect(() => {
+    latest.current = titleOf
+  })
+  useEffect(() => {
+    const wrap = wrapRef.current
+    if (!wrap) return
+    const over = (e: Event) => {
+      const td = (e.target as Element | null)?.closest?.<HTMLElement>('td[data-row][data-col]')
+      if (!td || !wrap.contains(td)) return
+      const t = latest.current(td.dataset.row!, td.dataset.col!)
+      if (t) td.setAttribute('title', t)
+      else td.removeAttribute('title')
+    }
+    wrap.addEventListener('mouseover', over)
+    return () => wrap.removeEventListener('mouseover', over)
+  }, [wrapRef])
+}
+
 /** Date par défaut de « Répéter jusqu'au » : fin de la phase en cours, sinon 4 semaines plus tard. */
 export function defaultRepeatUntil(from: IsoDate, phases: { start_date: IsoDate; end_date: IsoDate }[]): IsoDate {
   return phases.find((p) => p.start_date <= from && from <= p.end_date)?.end_date ?? addDays(from, 28)
@@ -126,14 +171,18 @@ export function defaultRepeatUntil(from: IsoDate, phases: { start_date: IsoDate;
 
 /**
  * Flèches gauche / droite du clavier : semaine précédente / suivante, quand
- * `enabled` (aucune cellule sélectionnée, aucun champ en saisie).
+ * `enabled` (aucune cellule sélectionnée, aucun champ en saisie). `enabled` peut
+ * être une fonction, lue au moment de la touche (sélection hors du rendu).
  */
-export function useWeekArrowKeys(start: IsoDate, setStart: (d: IsoDate) => void, enabled = true) {
-  const latest = useRef({ start, setStart })
-  latest.current = { start, setStart }
+export function useWeekArrowKeys(start: IsoDate, setStart: (d: IsoDate) => void, enabled: boolean | (() => boolean) = true) {
+  const latest = useRef({ start, setStart, enabled })
+  latest.current = { start, setStart, enabled }
+  const on = enabled !== false
   useEffect(() => {
-    if (!enabled) return
+    if (!on) return
     const onKey = (e: KeyboardEvent) => {
+      const en = latest.current.enabled
+      if (typeof en === 'function' ? !en() : !en) return
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
       const t = e.target as HTMLElement | null
@@ -147,5 +196,5 @@ export function useWeekArrowKeys(start: IsoDate, setStart: (d: IsoDate) => void,
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [enabled])
+  }, [on])
 }
