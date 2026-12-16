@@ -17,7 +17,7 @@
   --accent-ink: #312e81;
   /* Repères des calendriers au jour : case du jour pleine + trait vertical continu */
   --mark-today: var(--accent);
-  --mark-milestone: #db2777;
+  --mark-milestone: #5b6475;
   --mark-phase: #0891b2;
   --mark-checked: #15803d;
   --ok: #2f6b43;

@@ -11,7 +11,7 @@ import { dayClass, weekNumber, type Grouping } from './calendarUtils'
 
 /**
  * Une couleur par phase, dans l'ordre des phases (puis on recommence), distinctes des
- * autres repères : indigo (aujourd'hui), rose (jalon), vert (réalisé vérifié), gris (staffing).
+ * autres repères : indigo (aujourd'hui), ardoise (jalon), vert (réalisé vérifié), gris (staffing).
  */
 export const PHASE_COLORS = ['#0891b2', '#d97706', '#7c3aed', '#0d9488', '#b45309', '#2563eb']
 const phaseColor = (i: number) => PHASE_COLORS[i % PHASE_COLORS.length]
