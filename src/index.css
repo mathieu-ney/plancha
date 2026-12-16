@@ -890,3 +890,7 @@ table.cal td.role-week > .pv, table.cal td.role-week > .peq, table.cal td.actual
 table.cal td.role-week > .pv:first-child, table.cal td.actual-week > span:first-child { margin-left: -3px; }
 table.cal td.role-week > .peq { margin-left: 3px; }
 table.cal td.actual-week.future > span { background: var(--surface); }
+
+/* Haut des pages Plan de charge et Staffing : ligne 1 = plan concerné + actions, ligne 2 = affichage + saisie. */
+.version-tag { margin-left: 5px; font-weight: 500; opacity: .75; }
+.unit-row .toolbar-end { margin-left: auto; }

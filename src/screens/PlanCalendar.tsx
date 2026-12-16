@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type MouseEvent } from 'react'
+import { Fragment, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import {
   addGenericResourceWithCell,
   clearPlanned,
@@ -51,10 +51,13 @@ type Props = {
   /** Version comparée (référence pour un brouillon, précédente pour une version enregistrée). */
   compare?: { number: number; cal: PlanCalendarData }
   holidays: Set<IsoDate>
+  /** Début et fin de la ligne d'outils (vue, écarts), posés par l'écran. */
+  toolbarLead?: ReactNode
+  toolbarTrail?: ReactNode
 }
 
 /** Plan de charge — vue Calendrier : ressources génériques par rôle, jour par jour (SPEC §4.2, §5). */
-export function PlanCalendar({ settings, version, prestations, content, cal, compare, holidays }: Props) {
+export function PlanCalendar({ settings, version, prestations, content, cal, compare, holidays, toolbarLead, toolbarTrail }: Props) {
   const editable = isEditable(version.edit_state)
   const { project, phases } = settings
   const { setStart, days, today, start, setWeeks } = useCalendarWindow(project)
@@ -644,6 +647,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
       )}
       <div className="cal-toolbar">
         <div className="form-row" style={{ gap: 6 }}>
+          {toolbarLead}
           <GroupingToggle value={grouping} onChange={setGrouping} />
           {editable && (
             <button type="button" className="btn primary small" disabled={pendingCount === 0} onClick={() => setAutoOpen(true)}>
@@ -656,6 +660,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
             </button>
           )}
         </div>
+        {toolbarTrail}
       </div>
 
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>

@@ -875,18 +875,10 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   return (
     <div className="stack">
       <div className="page-head" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-        <h1>Staffing</h1>
-        <div className="seg" role="tablist" aria-label="Échelle">
-          {SCALES.map((s) => (
-            <button key={s.value} type="button" className={scale === s.value ? 'active' : ''} onClick={() => setScale(s.value)}>
-              {s.label}
-            </button>
-          ))}
-        </div>
         <span className="muted">
           {ref ? (
             <>
-              Plan <strong>V{ref.number}</strong>
+              Réf. <strong>V{ref.number}</strong>
               {ref.label ? ` · ${ref.label}` : ''}{' '}
               <Hint
                 title="Plan de référence"
@@ -915,9 +907,11 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           <button type="button" className="btn small" onClick={() => setCostsOpen(true)} title="Coûts hors équipe réels, en regard du budget">
             Coûts hors équipe
           </button>
-          <span className={`chip ${saving ? 'warn' : 'ok'}`} title="Le staffing n'est pas versionné : chaque modification est enregistrée aussitôt.">
-            {saving ? 'Enregistrement…' : '✓ Enregistré'}
-          </span>
+          {saving > 0 && (
+            <span className="chip warn" title="Le staffing n'est pas versionné : chaque modification est enregistrée aussitôt.">
+              Enregistrement…
+            </span>
+          )}
         </span>
       </div>
 
@@ -987,10 +981,14 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       )}
 
       <div className="cal-toolbar">
-        {scale !== 'day' && (
-          <span className="muted">Lecture seule : totaux de jours par {scale === 'phase' ? 'phase' : scale}. Cliquer une colonne l'ouvre au jour.</span>
-        )}
         <div className="form-row" style={{ gap: 6 }}>
+          <div className="seg" role="tablist" aria-label="Échelle">
+            {SCALES.map((s) => (
+              <button key={s.value} type="button" className={scale === s.value ? 'active' : ''} onClick={() => setScale(s.value)}>
+                {s.label}
+              </button>
+            ))}
+          </div>
           <GroupingToggle value={grouping} onChange={setGrouping} />
           {scale === 'day' && (
             <button
@@ -1006,6 +1004,9 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
             </button>
           )}
         </div>
+        {scale !== 'day' && (
+          <span className="muted small">Lecture seule : totaux de jours par {scale === 'month' ? 'mois' : scale}. Cliquer une colonne l'ouvre au jour.</span>
+        )}
       </div>
 
       {assigning && (

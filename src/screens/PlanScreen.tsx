@@ -137,17 +137,26 @@ export function PlanScreen({ projectId }: { projectId: string }) {
     }
   }
 
+  // Ligne 2, commune aux deux vues : vue, puis (dans chaque vue) regroupement et saisie ; écarts au bout.
+  const viewToggle = (
+    <div className="seg" role="tablist" aria-label="Vue">
+      <button type="button" className={view === 'table' ? 'active' : ''} onClick={() => setView('table')}>
+        Tableau
+      </button>
+      <button type="button" className={view === 'calendar' ? 'active' : ''} onClick={() => setView('calendar')}>
+        Calendrier
+      </button>
+    </div>
+  )
+  const diffChip = compare && (
+    <span className="chip" title={`Les écarts affichés se comparent à la V${compare.number}`}>
+      Écarts vs V{compare.number}
+    </span>
+  )
+
   return (
     <div className="stack">
-      <VersionBar
-        versions={versions}
-        selected={selected}
-        compare={compare}
-        projectId={projectId}
-        onSelect={select}
-        view={view}
-        onView={setView}
-      />
+      <VersionBar versions={versions} selected={selected} projectId={projectId} onSelect={select} />
       {(settings.phases.length === 0 || settings.roles.length === 0) && (
         <div className="notice warn">
           ⚠ Ajoutez d'abord les phases et les rôles du projet dans{' '}
@@ -169,6 +178,8 @@ export function PlanScreen({ projectId }: { projectId: string }) {
           cal={cal}
           compare={compare && compareCal ? { number: compare.number, cal: compareCal } : undefined}
           holidays={holidays}
+          toolbarLead={viewToggle}
+          toolbarTrail={diffChip}
         />
       )}
       {view === 'table' && selected && table && (
@@ -181,6 +192,8 @@ export function PlanScreen({ projectId }: { projectId: string }) {
           compareTable={compareTable}
           compareLabel={compare ? `V${compare.number}` : undefined}
           holidays={holidays}
+          toolbarLead={viewToggle}
+          toolbarTrail={diffChip}
         />
       )}
     </div>
@@ -192,17 +205,11 @@ export function PlanScreen({ projectId }: { projectId: string }) {
 function VersionBar({
   versions,
   selected,
-  compare,
   projectId,
   onSelect,
-  view,
-  onView,
 }: {
-  view: 'table' | 'calendar'
-  onView: (v: 'table' | 'calendar') => void
   versions: PlanVersion[]
   selected: PlanVersion | undefined
-  compare: PlanVersion | undefined
   projectId: string
   onSelect: (v: PlanVersion) => void
 }) {
@@ -233,6 +240,51 @@ function VersionBar({
       void act(discardDraft(draft.id), 'Brouillon abandonné.')
   }
 
+  const info = (
+    <div className="version-info">
+      {selected?.status === 'saved' ? (
+        <>
+          <span className={`chip ${selected.edit_state === 'open' ? 'accent' : ''}`}>
+            {selected.edit_state === 'open' ? 'Modifiable' : selected.edit_state === 'frozen' ? '🔒 Figée' : '🔒 Lecture seule'}
+          </span>
+          <Hint
+            title={selected.edit_state === 'open' ? 'Version modifiable' : selected.edit_state === 'frozen' ? 'Version figée' : 'Ancienne version'}
+            rules={
+              selected.edit_state === 'open'
+                ? [
+                    'Version de référence : le staffing et les synthèses s’y comparent.',
+                    'Modifiable tant qu’aucun staffing ni réalisé n’est saisi sur le projet.',
+                    'Les modifications s’appliquent tout de suite aux synthèses.',
+                  ]
+                : selected.edit_state === 'frozen'
+                  ? [
+                      'Du staffing ou du réalisé est saisi : la version de référence ne se modifie plus.',
+                      '« Nouvelle version » crée un brouillon à partir d’elle pour la faire évoluer.',
+                    ]
+                  : ['Une version plus récente existe : celle-ci est conservée pour comparaison.']
+            }
+          />
+          <span className="muted">
+            {selected.label ? `${selected.label} · ` : ''}
+            {selected.saved_at ? fmtShort(selected.saved_at.slice(0, 10)) : ''}
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="muted">Non enregistré</span>
+          <Hint
+            title="Brouillon"
+            rules={[
+              'Sans effet sur le staffing ni les synthèses tant qu’il n’est pas enregistré.',
+              '« Enregistrer la version » en fait la version de référence.',
+              'Elle reste ensuite modifiable tant qu’aucun staffing ni réalisé n’est saisi.',
+            ]}
+          />
+        </>
+      )}
+    </div>
+  )
+
   return (
     <div className="page-head" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
       <div className="versions" role="tablist" aria-label="Versions du plan">
@@ -247,19 +299,16 @@ function VersionBar({
             onClick={() => onSelect(v)}
           >
             V{v.number}
-            {v.status === 'draft' ? ' · brouillon' : v === versions.filter((x) => x.status === 'saved').pop() ? ' · réf.' : ''}
+            {v.status === 'draft' ? (
+              <span className="version-tag">brouillon</span>
+            ) : v === versions.filter((x) => x.status === 'saved').pop() ? (
+              <span className="version-tag">réf.</span>
+            ) : null}
           </button>
         ))}
       </div>
+      {info}
       <div className="actions">
-        <div className="seg" role="tablist" aria-label="Vue">
-          <button type="button" className={view === 'table' ? 'active' : ''} onClick={() => onView('table')}>
-            Tableau
-          </button>
-          <button type="button" className={view === 'calendar' ? 'active' : ''} onClick={() => onView('calendar')}>
-            Calendrier
-          </button>
-        </div>
         {!draft && (
           <button type="button" className="btn primary" onClick={create}>
             Nouvelle version
@@ -291,47 +340,6 @@ function VersionBar({
           </button>
         )}
       </div>
-      <div className="version-info">
-        {selected?.status === 'saved' ? (
-          <>
-            <span className={`chip ${selected.edit_state === 'open' ? 'accent' : ''}`}>
-              {selected.edit_state === 'open' ? 'Modifiable' : selected.edit_state === 'frozen' ? '🔒 Figée' : '🔒 Lecture seule'}
-            </span>
-            <Hint
-              title={selected.edit_state === 'open' ? 'Version modifiable' : selected.edit_state === 'frozen' ? 'Version figée' : 'Ancienne version'}
-              rules={
-                selected.edit_state === 'open'
-                  ? [
-                      'Version de référence : le staffing et les synthèses s’y comparent.',
-                      'Modifiable tant qu’aucun staffing ni réalisé n’est saisi sur le projet.',
-                      'Les modifications s’appliquent tout de suite aux synthèses.',
-                    ]
-                  : selected.edit_state === 'frozen'
-                    ? [
-                        'Du staffing ou du réalisé est saisi : la version de référence ne se modifie plus.',
-                        '« Nouvelle version » crée un brouillon à partir d’elle pour la faire évoluer.',
-                      ]
-                    : ['Une version plus récente existe : celle-ci est conservée pour comparaison.']
-              }
-            />
-            <span className="muted">Enregistrée le {selected.saved_at ? fmtShort(selected.saved_at.slice(0, 10)) : '?'}</span>
-            {selected.label && <span>· {selected.label}</span>}
-          </>
-        ) : (
-          <>
-            <span className="muted">Non enregistré</span>
-            <Hint
-              title="Brouillon"
-              rules={[
-                'Sans effet sur le staffing ni les synthèses tant qu’il n’est pas enregistré.',
-                '« Enregistrer la version » en fait la version de référence.',
-                'Elle reste ensuite modifiable tant qu’aucun staffing ni réalisé n’est saisi.',
-              ]}
-            />
-          </>
-        )}
-        {compare && <span className="muted">· écarts vs V{compare.number}</span>}
-      </div>
     </div>
   )
 }
@@ -347,7 +355,12 @@ function PlanGrid({
   planned,
   allocations,
   holidays,
+  toolbarLead,
+  toolbarTrail,
 }: {
+  /** Début et fin de la ligne d'outils (vue, écarts), posés par l'écran. */
+  toolbarLead?: ReactNode
+  toolbarTrail?: ReactNode
   holidays: Set<string>
   planned: Map<string, number>
   allocations: AllocationState[]
@@ -400,6 +413,7 @@ function PlanGrid({
   return (
     <>
     <div className="form-row unit-row">
+      {toolbarLead}
       <div className="seg" role="tablist" aria-label="Unité de saisie de la charge par rôle">
         <button type="button" className={unit === 'days' ? 'active' : ''} onClick={() => setUnit('days')} title="Jours de charge par rôle">
           jours
@@ -422,6 +436,7 @@ function PlanGrid({
           'Les colonnes Jours et coûts restent en jours et en €.',
         ]}
       />
+      {toolbarTrail && <span className="toolbar-end">{toolbarTrail}</span>}
     </div>
     <div className="card plan-grid-wrap">
       <table className="t plan-grid">
