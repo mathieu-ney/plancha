@@ -251,6 +251,8 @@ export function CalendarHead({
             >
               {/* Début de phase : le trait remonte jusqu'au bandeau de la phase. */}
               {ph && <i className="ph-line" style={{ background: ph.color }} />}
+              {/* Jalon : le trait remonte jusqu'à son étiquette, accrochée comme un drapeau. */}
+              {kd.length > 0 && <i className="kd-line" />}
               <span className="dow">{DOW[isoDow(d)]}</span>
               {Number(d.slice(8))}
             </th>
