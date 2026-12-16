@@ -18,6 +18,7 @@ En mode dev, le bouton **« ↺ Données de démo »** (en haut à droite) effac
 ```bash
 npm test            # tests unitaires des règles de calcul (src/domain)
 npm run check:sql   # rejoue migrations + seed sur une base PGlite en mémoire
+npm run perf        # appli compilée + banc de mesure des calendriers (docs/PERF.md)
 ```
 
 ## Organisation du code
@@ -31,7 +32,7 @@ npm run check:sql   # rejoue migrations + seed sur une base PGlite en mémoire
 - `supabase/migrations/*.sql` : schéma, en SQL PostgreSQL standard. Appliquées automatiquement au démarrage par PGlite (dans l'ordre des noms de fichier, suivi dans le schéma technique `plancha_local`). Nommage : `AAAAMMJJHHMMSS_description.sql`. PGlite embarque une version de PostgreSQL plus récente que Supabase (17, cf. `supabase/config.jsonc`) : n'utiliser que du SQL compatible PostgreSQL 17.
 - `supabase/seed.sql` : données fictives de démonstration, **jamais** en production.
 - `src/db/` : client PGlite et exécution des migrations.
-- `src/data/` : couche d'accès aux données, **seul point d'entrée des écrans**. Au passage à Supabase, seule cette couche change.
+- `src/data/` : couche d'accès aux données, **seul point d'entrée des écrans**. Au passage à Supabase, les écrans ne changent pas : cette couche change et des fonctions serveur s'y ajoutent (voir plus bas).
 
 ## Déploiement sur Supabase (plus tard)
 
@@ -39,5 +40,19 @@ Les mêmes migrations seront appliquées avec la CLI Supabase (`supabase link`, 
 
 - authentification Supabase (inscriptions désactivées) ;
 - Row Level Security activée sur toutes les tables ;
-- réécriture de `src/data/` avec supabase-js ;
-- hébergement du front (site statique : `npm run build` → `dist`).
+- accès aux données selon l'architecture retenue ci-dessous. Une simple réécriture de `src/data/` avec supabase-js ne suffit pas : depuis le navigateur, le client Supabase n'exécute ni SQL libre ni transaction de plusieurs requêtes, et chaque requête deviendrait un aller-retour réseau ;
+- hébergement du front (site statique : `npm run build` → `dist`, sur un CDN : Cloudflare Pages, Netlify ou Vercel) ;
+- base Supabase en région Paris (latence), après validation RGPD pour y héberger des noms de personnes ;
+- retrait du verrou « un seul onglet », propre à PGlite.
+
+### Architecture des données retenue (décidée le 16/12/2026)
+
+**Projet chargé en mémoire, chaque saisie affichée tout de suite puis envoyée au serveur en un seul appel.**
+
+- **Lecture** : un seul appel charge tout le projet (quelques milliers de lignes) ; tous les calculs se font dans le navigateur, comme en local.
+- **Écriture** : chaque action (saisie d'une case, collage, affectation, congé…) est une commande. Elle s'applique aussitôt à l'état en mémoire, donc s'affiche sans attendre, puis part au serveur en un seul appel. Si le serveur la refuse, l'affichage revient en arrière avec un message.
+- **Côté serveur** : une fonction Supabase (Edge Function, ou fonction PostgreSQL) exécute la commande dans une transaction, à côté de la base, et la revalide avec les mêmes règles que le navigateur (code TypeScript partagé de `src/domain`).
+- **Plusieurs utilisateurs** : le temps réel Supabase met à jour l'état des autres écrans ouverts sur le même projet.
+- **Écartées** : les lectures requête par requête depuis le navigateur (trop d'allers-retours) ; la copie locale de la base synchronisée en continu (local-first, par exemple Electric), plus rapide encore mais bien plus complexe, à reconsidérer seulement si le travail à plusieurs en temps réel devient central.
+
+Se prépare dès maintenant, en local ([plan d'amélioration des performances](docs/PERF.md)) : les règles d'écriture sorties en code pur dans `src/domain`, et les calendriers passés sur un état du projet en mémoire avec saisie immédiate. À l'hébergement, il ne restera qu'à remplacer l'écriture dans PGlite par l'appel au serveur.

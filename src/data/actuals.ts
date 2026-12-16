@@ -341,6 +341,35 @@ export function deleteExtraCostActual(id: string): Promise<void> {
  * (jusqu'à la semaine du 23/11), quelques écarts au staffing, la semaine du
  * 30/11 en cours de saisie pour Claire ; réalisé vérifié jusqu'au 27/11. Usage local.
  */
+/**
+ * Données de démo volumineuses : réalisé repris du staffing et semaines saisies jusqu'au
+ * 27/11, vérifié jusqu'au 30/10 (quatre semaines à vérifier). Usage local.
+ */
+export async function actualsLargeDemo(projectName: string): Promise<void> {
+  await writeTx(async (tx) => {
+    const { rows } = await tx.query<{ id: string; s: string }>(
+      `select id, start_date::text as s from project where name = $1`,
+      [projectName],
+    )
+    const p = rows[0]
+    if (!p) return
+    await tx.query(
+      `insert into actual_load (project_id, prestation_id, person_id, date, days)
+       select project_id, prestation_id, person_id, date, sum(days) from staffed_load
+       where project_id = $1 and date <= '2026-11-27' group by project_id, prestation_id, person_id, date`,
+      [p.id],
+    )
+    await tx.query(
+      `insert into actual_week (project_id, person_id, week_start, validated_at)
+       select $1, m.person_id, w::date, null
+       from member m cross join generate_series($2::date, '2026-11-23'::date, interval '7 days') w
+       where m.project_id = $1`,
+      [p.id, mondayOf(p.s)],
+    )
+    await tx.query(`update project set actual_checked_until = '2026-10-30' where id = $1`, [p.id])
+  })
+}
+
 export async function actualsDemo(): Promise<void> {
   await writeTx(async (tx) => {
     const { rows } = await tx.query<{ id: string; s: string }>(

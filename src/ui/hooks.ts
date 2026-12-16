@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { getOwnership, onDataChange, onOwnershipChange, type DbOwnership } from '../data'
 
+/** Chargements useQuery en cours : le banc de mesure (src/dev/perf.ts) attend qu'il n'y en ait plus. */
+let inFlight = 0
+export const pendingQueries = () => inFlight
+
 /**
  * Charge une donnée asynchrone et la recharge à chaque écriture en base.
  * `deps` : relance aussi la requête quand ces valeurs changent.
@@ -14,8 +18,9 @@ export function useQuery<T>(load: () => Promise<T>, deps: unknown[]): { data: T 
 
   useEffect(() => {
     let alive = true
-    const go = () =>
-      run()
+    const go = () => {
+      inFlight++
+      return run()
         .then((d) => {
           if (alive) {
             setData(d)
@@ -23,6 +28,8 @@ export function useQuery<T>(load: () => Promise<T>, deps: unknown[]): { data: T 
           }
         })
         .catch((e: unknown) => alive && setError(String(e)))
+        .finally(() => inFlight--)
+    }
     void go()
     const off = onDataChange(() => void go())
     return () => {

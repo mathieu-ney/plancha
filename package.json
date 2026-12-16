@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
+    "perf": "vite build --mode perf --outDir dist-perf && vite preview --outDir dist-perf --port 4174 --strictPort",
     "test": "vitest run",
     "check:sql": "node scripts/check-sql.mjs"
   },

@@ -588,6 +588,31 @@ export async function staffDemo(): Promise<void> {
   })
 }
 
+/**
+ * Données de démo volumineuses : chaque ressource générique est reprise, sur tout
+ * son plan, par la personne de même rang dans son rôle (membres par ordre alphabétique).
+ * Usage local.
+ */
+export async function staffLargeDemo(projectName: string): Promise<void> {
+  await writeTx(async (tx) => {
+    const { rows } = await tx.query<{ id: string }>(`select id from project where name = $1`, [projectName])
+    const p = rows[0]
+    if (!p) return
+    const { rows: pairs } = await tx.query<{ generic_id: string; person_id: string }>(
+      `with g as (select id, role_id, row_number() over (partition by role_id order by rank) as n
+                  from generic_resource where project_id = $1),
+            m as (select m.person_id, m.role_id,
+                         row_number() over (partition by m.role_id order by pe.last_name, pe.first_name) as n
+                  from member m join person pe on pe.id = m.person_id where m.project_id = $1)
+       select g.id as generic_id, m.person_id from g join m on m.role_id = g.role_id and m.n = g.n`,
+      [p.id],
+    )
+    const m = await StaffingModel.load(tx, p.id)
+    for (const { generic_id, person_id } of pairs) for (const d of m.plannedDays(generic_id)) m.cover(person_id, generic_id, d)
+    await m.flush(tx)
+  })
+}
+
 // ───────────── Déplacer… (charge sur un congé ou un férié) ─────────────
 
 export type LeaveMoveTarget = { kind: 'later' } | { kind: 'person'; personId: string }

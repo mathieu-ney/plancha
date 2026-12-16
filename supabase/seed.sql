@@ -410,3 +410,197 @@ from seed_v s, extra_cost e
 where b.version_id = s.v2 and b.extra_cost_id = e.id and e.label = 'Licence cartographie';
 
 drop table seed_v;
+
+-- ───────────── Quatrième projet : démo volumineuse (banc de mesure) ─────────────
+-- Programme Atlas : 16 mois, 22 personnes, 15 prestations, de la taille d'un vrai
+-- programme. Sert au banc de mesure des calendriers (docs/PERF.md) et à juger la
+-- vitesse à taille réelle. Personnes dédiées : aucune charge « ailleurs » ajoutée
+-- aux autres projets de démo. La V1 est répartie par le moteur ; staffing, réalisé
+-- et brouillon V2 sont ajoutés en TypeScript (src/data/index.ts, resetWithDemoData).
+
+insert into person (first_name, last_name, active) values
+  ('Amandine', 'Royer', true),
+  ('Bastien', 'Leroy', true),
+  ('Camille', 'Faure', true),
+  ('Damien', 'Gauthier', true),
+  ('Élodie', 'Masson', true),
+  ('Fabien', 'Renaud', true),
+  ('Gaëlle', 'Picard', true),
+  ('Hélène', 'Brunet', true),
+  ('Isabelle', 'Collin', true),
+  ('Jérôme', 'Vidal', true),
+  ('Karim', 'Haddad', true),
+  ('Laura', 'Morel', true),
+  ('Mathilde', 'Rolland', true),
+  ('Nicolas', 'Barbier', true),
+  ('Olivier', 'Arnaud', true),
+  ('Pauline', 'Rey', true),
+  ('Quentin', 'Garnier', true),
+  ('Romain', 'Blanc', true),
+  ('Sophie', 'Guérin', true),
+  ('Théo', 'Lemaire', true),
+  ('Valentin', 'Dupuis', true),
+  ('Zoé', 'Marchand', true);
+
+insert into time_off (person_id, date, days)
+select p.id, d::date, 1
+from (values
+  ('Karim', '2026-08-03', '2026-08-21'),
+  ('Laura', '2026-07-20', '2026-08-07'),
+  ('Hélène', '2026-08-10', '2026-08-28'),
+  ('Sophie', '2026-10-26', '2026-10-30'),
+  ('Bastien', '2026-12-21', '2027-01-01'),
+  ('Nicolas', '2026-12-28', '2027-01-08'),
+  ('Élodie', '2027-02-15', '2027-02-19'),
+  ('Théo', '2027-04-19', '2027-04-30')
+) as t(first_name, d_from, d_to)
+join person p on p.first_name = t.first_name
+cross join generate_series(t.d_from::date, t.d_to::date, interval '1 day') d
+where extract(isodow from d) < 6;
+
+insert into project (name, start_date, end_date, margin_threshold)
+values ('Programme Atlas (démo volumineuse)', '2026-03-02', '2027-06-25', 0.18);
+
+insert into phase (project_id, sort_order, name, start_date, end_date)
+select pr.id, v.ord, v.name, v.s::date, v.e::date
+from project pr, (values
+  (1, 'Cadrage', '2026-03-02', '2026-04-03'),
+  (2, 'Conception', '2026-04-06', '2026-06-26'),
+  (3, 'Réalisation', '2026-06-29', '2027-03-26'),
+  (4, 'Recette et déploiement', '2027-03-29', '2027-05-28'),
+  (5, 'Garantie', '2027-05-31', '2027-06-25')
+) as v(ord, name, s, e)
+where pr.name = 'Programme Atlas (démo volumineuse)';
+
+-- 13 sprints de 3 semaines sur la réalisation.
+insert into sprint (project_id, number, start_date, end_date)
+select pr.id, n, '2026-06-29'::date + (n - 1) * 21, '2026-06-29'::date + (n - 1) * 21 + 18
+from project pr, generate_series(1, 13) n
+where pr.name = 'Programme Atlas (démo volumineuse)';
+
+insert into key_date (project_id, date, label)
+select pr.id, v.d::date, v.label
+from project pr, (values
+  ('2026-03-04', 'Kick-off'),
+  ('2026-06-24', 'COPIL de conception'),
+  ('2026-12-03', 'COPIL de mi-parcours'),
+  ('2027-05-20', 'MEP')
+) as v(d, label)
+where pr.name = 'Programme Atlas (démo volumineuse)';
+
+insert into project_role (project_id, role_id, strategy)
+select pr.id, r.id, v.strategy
+from project pr, (values
+  ('DP', 'uniform'),
+  ('CP', 'availability'),
+  ('PPO', 'uniform'),
+  ('CF', 'weekly'),
+  ('LT', 'weekly'),
+  ('Dev', 'uniform'),
+  ('UX/UI', 'asap'),
+  ('QA', 'availability')
+) as v(code, strategy)
+join role r on r.code = v.code
+where pr.name = 'Programme Atlas (démo volumineuse)';
+
+insert into cjm (project_id, role_id, amount, effective_date)
+select pr.id, r.id, v.amount, '2026-03-02'
+from project pr, (values
+  ('DP', 800), ('CP', 640), ('PPO', 600), ('CF', 570), ('LT', 660), ('Dev', 490), ('UX/UI', 540), ('QA', 450)
+) as v(code, amount)
+join role r on r.code = v.code
+where pr.name = 'Programme Atlas (démo volumineuse)';
+
+insert into member (project_id, person_id, role_id)
+select pr.id, p.id, r.id
+from project pr, (values
+  ('Amandine', 'DP'),
+  ('Bastien', 'CP'), ('Camille', 'CP'),
+  ('Damien', 'PPO'),
+  ('Élodie', 'CF'), ('Fabien', 'CF'), ('Gaëlle', 'CF'),
+  ('Hélène', 'LT'), ('Jérôme', 'LT'),
+  ('Karim', 'Dev'), ('Laura', 'Dev'), ('Nicolas', 'Dev'), ('Olivier', 'Dev'), ('Pauline', 'Dev'),
+  ('Quentin', 'Dev'), ('Romain', 'Dev'), ('Théo', 'Dev'), ('Valentin', 'Dev'),
+  ('Isabelle', 'UX/UI'), ('Mathilde', 'UX/UI'),
+  ('Sophie', 'QA'), ('Zoé', 'QA')
+) as v(first_name, code)
+join person p on p.first_name = v.first_name
+join role r on r.code = v.code
+where pr.name = 'Programme Atlas (démo volumineuse)';
+
+insert into plan_version (project_id, number, status, saved_at, label)
+select id, 1, 'saved', '2026-02-20 10:00'::timestamptz, 'Plan initial du programme'
+from project where name = 'Programme Atlas (démo volumineuse)';
+
+insert into prestation (project_id, phase_id, label, sort_order)
+select pr.id, ph.id, v.label, v.ord
+from project pr
+join phase ph on ph.project_id = pr.id
+join (values
+  ('Cadrage', 'Cadrage du programme', 1),
+  ('Conception', 'Ateliers métier', 1),
+  ('Conception', 'Parcours et maquettes', 2),
+  ('Conception', 'Architecture et socle technique', 3),
+  ('Réalisation', 'Lot A – Référentiel produits', 1),
+  ('Réalisation', 'Lot B – Commandes', 2),
+  ('Réalisation', 'Lot C – Facturation', 3),
+  ('Réalisation', 'Lot D – Portail partenaires', 4),
+  ('Réalisation', 'Lot E – Reporting', 5),
+  ('Réalisation', 'Lot F – Interfaces SI', 6),
+  ('Réalisation', 'Pilotage du programme', 7),
+  ('Réalisation', 'Qualité et tests continus', 8),
+  ('Recette et déploiement', 'Recette fonctionnelle', 1),
+  ('Recette et déploiement', 'Mise en production', 2),
+  ('Garantie', 'Garantie du programme', 1)
+) as v(phase, label, ord) on v.phase = ph.name
+where pr.name = 'Programme Atlas (démo volumineuse)';
+
+insert into prestation_budget (version_id, prestation_id, amount)
+select pv.id, p.id, v.amount
+from plan_version pv
+join project pr on pr.id = pv.project_id and pr.name = 'Programme Atlas (démo volumineuse)'
+join prestation p on p.project_id = pr.id
+join (values
+  ('Cadrage du programme', 25000),
+  ('Ateliers métier', 110000),
+  ('Parcours et maquettes', 65000),
+  ('Architecture et socle technique', 75000),
+  ('Lot A – Référentiel produits', 160000),
+  ('Lot B – Commandes', 200000),
+  ('Lot C – Facturation', 170000),
+  ('Lot D – Portail partenaires', 185000),
+  ('Lot E – Reporting', 130000),
+  ('Lot F – Interfaces SI', 175000),
+  ('Pilotage du programme', 260000),
+  ('Qualité et tests continus', 140000),
+  ('Recette fonctionnelle', 160000),
+  ('Mise en production', 25000),
+  ('Garantie du programme', 20000)
+) as v(label, amount) on v.label = p.label;
+
+insert into load_line (version_id, prestation_id, role_id, days)
+select pv.id, p.id, r.id, v.days
+from plan_version pv
+join project pr on pr.id = pv.project_id and pr.name = 'Programme Atlas (démo volumineuse)'
+join prestation p on p.project_id = pr.id
+join (values
+  ('Cadrage du programme', 'DP', 6), ('Cadrage du programme', 'CP', 20), ('Cadrage du programme', 'PPO', 10),
+  ('Cadrage du programme', 'CF', 20),
+  ('Ateliers métier', 'DP', 6), ('Ateliers métier', 'CP', 30), ('Ateliers métier', 'PPO', 40), ('Ateliers métier', 'CF', 120),
+  ('Parcours et maquettes', 'UX/UI', 100), ('Parcours et maquettes', 'CF', 20), ('Parcours et maquettes', 'PPO', 10),
+  ('Architecture et socle technique', 'LT', 70), ('Architecture et socle technique', 'Dev', 60),
+  ('Lot A – Référentiel produits', 'Dev', 240), ('Lot A – Référentiel produits', 'LT', 30), ('Lot A – Référentiel produits', 'CF', 40),
+  ('Lot B – Commandes', 'Dev', 300), ('Lot B – Commandes', 'LT', 40), ('Lot B – Commandes', 'CF', 45), ('Lot B – Commandes', 'UX/UI', 30),
+  ('Lot C – Facturation', 'Dev', 260), ('Lot C – Facturation', 'LT', 35), ('Lot C – Facturation', 'CF', 40),
+  ('Lot D – Portail partenaires', 'Dev', 280), ('Lot D – Portail partenaires', 'LT', 35), ('Lot D – Portail partenaires', 'CF', 35),
+  ('Lot D – Portail partenaires', 'UX/UI', 40),
+  ('Lot E – Reporting', 'Dev', 200), ('Lot E – Reporting', 'LT', 25), ('Lot E – Reporting', 'CF', 30),
+  ('Lot F – Interfaces SI', 'Dev', 260), ('Lot F – Interfaces SI', 'LT', 45), ('Lot F – Interfaces SI', 'CF', 30),
+  ('Pilotage du programme', 'DP', 40), ('Pilotage du programme', 'CP', 300), ('Pilotage du programme', 'PPO', 150),
+  ('Qualité et tests continus', 'QA', 300), ('Qualité et tests continus', 'LT', 20),
+  ('Recette fonctionnelle', 'QA', 70), ('Recette fonctionnelle', 'CF', 60), ('Recette fonctionnelle', 'Dev', 120),
+  ('Recette fonctionnelle', 'LT', 20), ('Recette fonctionnelle', 'CP', 25),
+  ('Mise en production', 'LT', 15), ('Mise en production', 'Dev', 20), ('Mise en production', 'CP', 8),
+  ('Garantie du programme', 'Dev', 30), ('Garantie du programme', 'LT', 5), ('Garantie du programme', 'CP', 4)
+) as v(label, code, days) on v.label = p.label
+join role r on r.code = v.code;

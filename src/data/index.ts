@@ -11,9 +11,14 @@ import { getDb, resetWithDemoData as resetDb } from '../db/client'
 export { getOwnership, onOwnershipChange, takeOverDatabase, type DbOwnership } from '../db/client'
 import { LOCAL_SCHEMA } from '../db/migrations'
 import { spreadAllVersionsForDemo } from './allocation'
-import { lateLeaveDemo, staffDemo } from './staffing'
-import { actualsDemo } from './actuals'
+import { lateLeaveDemo, staffDemo, staffLargeDemo } from './staffing'
+import { actualsDemo, actualsLargeDemo } from './actuals'
+import { createDraftVersion } from './plan'
+import { selectOne } from './sql'
 import { notifyChange } from './events'
+
+/** Projet de démo volumineux (supabase/seed.sql) : banc de mesure des calendriers, docs/PERF.md. */
+export const LARGE_DEMO = 'Programme Atlas (démo volumineuse)'
 
 export * from './types'
 export * from './referential'
@@ -53,5 +58,10 @@ export async function resetWithDemoData(): Promise<void> {
   await lateLeaveDemo()
   // Réalisé de démo : semaines saisies et vérifiées jusqu’au 27/11, issues du staffing avec quelques écarts.
   await actualsDemo()
+  // Démo volumineuse : staffing complet, réalisé, puis un brouillon V2 pour retoucher le plan.
+  await staffLargeDemo(LARGE_DEMO)
+  await actualsLargeDemo(LARGE_DEMO)
+  const large = await selectOne<{ id: string }>(`select id from project where name = $1`, [LARGE_DEMO])
+  if (large) await createDraftVersion(large.id)
   notifyChange()
 }

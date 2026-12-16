@@ -160,7 +160,8 @@ function Workspace() {
             </nav>
           </>
         )}
-        {import.meta.env.DEV && (
+        {/* Données de démo : en développement, et dans le build « perf » (banc de mesure, docs/PERF.md). */}
+        {(import.meta.env.DEV || import.meta.env.MODE === 'perf') && (
           <button type="button" className="btn ghost small" onClick={reset} disabled={busy} title="Recharger les données de démo">
             {busy ? '…' : '↺'}
             <span className="hide-md">{busy ? ' Réinitialisation' : ' Données de démo'}</span>
