@@ -253,6 +253,30 @@ export function CalendarHead({
   )
 }
 
+/** Légende des repères verticaux du calendrier au jour (même couleur que la case du jour et le trait). */
+export function MarkLegend({ staffing }: { staffing?: boolean }) {
+  const items: [string, string, string][] = [
+    ['today', "aujourd'hui", 'Jour courant'],
+    ['milestone', 'jalon', 'Date clé du projet (Paramètres)'],
+    ['phase', 'début de phase', 'Premier jour d’une phase'],
+    ...(staffing
+      ? ([
+          ['checked', 'réalisé vérifié', 'Trait à droite du dernier jour vérifié'],
+          ['frontier', 'début du staffing', 'Avant : réalisé ; après : staffing'],
+        ] as [string, string, string][])
+      : []),
+  ]
+  return (
+    <>
+      {items.map(([cls, label, title]) => (
+        <span key={cls} title={title}>
+          <i className={`mk ${cls}`} /> {label}
+        </span>
+      ))}
+    </>
+  )
+}
+
 /** Sélecteur de regroupement des lignes : par rôle ou par prestation. */
 export function GroupingToggle({ value, onChange }: { value: Grouping; onChange: (g: Grouping) => void }) {
   return (

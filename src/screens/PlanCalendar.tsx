@@ -25,7 +25,7 @@ import { fmtShort, mondayOf, type IsoDate } from '../domain/dates'
 import type { VersionContent } from '../domain/planTable'
 import { isEditable } from '../domain/versionLock'
 import { act, confirmAction, parseNum, showToast } from '../ui/actions'
-import { CalendarHead, GroupingToggle } from '../ui/calendar'
+import { CalendarHead, GroupingToggle, MarkLegend } from '../ui/calendar'
 import {
   dayClass as dayClassOf,
   defaultRepeatUntil,
@@ -895,6 +895,7 @@ export function PlanCalendar({ settings, version, prestations, content, cal, com
         <span>
           <i className="sw absent" /> congé (C)
         </span>
+        <MarkLegend />
         {editable ? (
           <span className="muted legend-help">
             Saisie

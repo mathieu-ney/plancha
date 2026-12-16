@@ -890,6 +890,13 @@ table.cal thead tr.h-day th.sticky .cal-today:disabled { opacity: .45; cursor: d
 .cal-line.milestone { background: var(--mark-milestone); }
 .cal-line.phase { background: var(--mark-phase); }
 .cal-line.checked { background: var(--mark-checked); }
+/* Légende des repères : un trait vertical de la couleur du repère */
+.legend .mk { display: inline-block; width: 3px; height: 14px; border-radius: 2px; vertical-align: -3px; margin: 0 5px 0 2px; }
+.legend .mk.today { background: var(--mark-today); }
+.legend .mk.milestone { background: var(--mark-milestone); }
+.legend .mk.phase { background: var(--mark-phase); }
+.legend .mk.checked { background: var(--mark-checked); }
+.legend .mk.frontier { background: var(--frontier-line, #8a8f9c); }
 /* Le corps du tableau ne hachure plus ses cellules fériées : la colonne continue s'en charge. */
 table.cal tbody td.cell.holiday { background: none !important; }
 .cal-line.holiday { background: repeating-linear-gradient(135deg, #c9ccd4 0 3px, #eeeff2 3px 7px); border-radius: 4px; }

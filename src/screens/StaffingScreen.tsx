@@ -33,7 +33,7 @@ import { StaffingDetail, type DetailTarget } from './StaffingDetail'
 import { holidaySet, workingDays } from '../domain/holidays'
 import { bucketsOf, type Scale } from '../domain/staffing'
 import { parseNum, showToast } from '../ui/actions'
-import { CalendarHead, GroupingToggle } from '../ui/calendar'
+import { CalendarHead, GroupingToggle, MarkLegend } from '../ui/calendar'
 import { Hint } from '../ui/components'
 import {
   dayClass as dayClassOf,
@@ -1278,6 +1278,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
         <span>
           <i className="sw elsewhere" /> chargé sur un autre projet
         </span>
+        {scale === 'day' && <MarkLegend staffing />}
         {showsPast && (
           <>
             <span>
