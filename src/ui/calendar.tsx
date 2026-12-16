@@ -22,6 +22,7 @@ export function CalendarHead({
   onRangeClick,
   nav,
   frontier,
+  checkedUntil,
 }: {
   days: IsoDate[]
   settings: ProjectSettings
@@ -31,13 +32,22 @@ export function CalendarHead({
   nav?: { start: IsoDate; setStart: (d: IsoDate) => void }
   /** Début du staffing (lundi de la semaine en cours) : trait gris, en plus de celui d'aujourd'hui. */
   frontier?: IsoDate
+  /** Réalisé vérifié jusqu'à ce jour inclus : trait vert à droite de sa colonne. */
+  checkedUntil?: IsoDate | null
   /** Clic sur l'en-tête d'un jour : sélectionne la colonne. */
   onDayClick?: (d: IsoDate, e: MouseEvent) => void
   /** Clic sur un mois, une semaine, un sprint ou une phase : sélectionne ses jours affichés. */
   onRangeClick?: (period: IsoDate[], e: MouseEvent) => void
 }) {
   const { phases, sprints, keyDates } = settings
-  const lines = useDayLines(days, today, holidays, frontier)
+  const phaseStart = new Map(phases.map((p) => [p.start_date, p.name]))
+  const lines = useDayLines(days, holidays, [
+    ...phases.map((p) => ({ cls: 'phase', d: p.start_date })),
+    ...keyDates.map((k) => ({ cls: 'milestone', d: k.date })),
+    ...(checkedUntil ? [{ cls: 'checked', d: checkedUntil, after: true }] : []),
+    ...(frontier && frontier !== today ? [{ cls: 'frontier', d: frontier }] : []),
+    { cls: 'today', d: today },
+  ])
   const segments = <T,>(key: (d: IsoDate) => T | undefined) => {
     const out: { value: T | undefined; span: number; days: IsoDate[] }[] = []
     for (const d of days) {
@@ -213,11 +223,22 @@ export function CalendarHead({
         </th>
         {days.map((d) => {
           const kd = keyDates.filter((k) => k.date === d)
+          const ph = phaseStart.get(d)
+          const cls = [dayClass(d, holidays, today), kd.length ? 'kd' : '', ph ? 'phase-start' : '', d === checkedUntil ? 'checked-end' : '', onDayClick ? 'selectable' : '']
           return (
             <th
               key={d}
-              className={`${dayClass(d, holidays, today)}${kd.length ? ' kd' : ''}${onDayClick ? ' selectable' : ''}`}
-              title={[fmtShort(d), holidays.has(d) ? 'férié' : '', ...kd.map((k) => `⚑ ${k.label}`)].filter(Boolean).join(' · ')}
+              className={cls.filter(Boolean).join(' ')}
+              title={[
+                fmtShort(d),
+                d === today ? "aujourd'hui" : '',
+                holidays.has(d) ? 'férié' : '',
+                ph ? `début de la phase ${ph}` : '',
+                d === checkedUntil ? 'réalisé vérifié jusqu’à ce jour' : '',
+                ...kd.map((k) => `⚑ ${k.label}`),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
               onClick={onDayClick ? (e) => onDayClick(d, e) : undefined}
             >
               <span className="dow">{DOW[isoDow(d)]}</span>
@@ -246,15 +267,21 @@ export function GroupingToggle({ value, onChange }: { value: Grouping; onChange:
   )
 }
 
+/** Repère vertical : trait à gauche de la colonne du jour `d` (à droite si `after`). */
+type DayMark = { cls: string; d: IsoDate; after?: boolean }
+
 /**
- * Traits verticaux continus à gauche des colonnes d'aujourd'hui et du début du staffing,
+ * Traits verticaux continus des repères (début de phase, jalon, réalisé vérifié, début du
+ * staffing, aujourd'hui — le dernier de la liste passe devant quand deux tombent au même endroit),
  * posés dans le conteneur défilant (.cal-wrap) par-dessus le corps du tableau : ni trous
  * entre les lignes, ni teinte changeante sur les cellules estompées.
  */
-function useDayLines(days: IsoDate[], today: IsoDate, holidays: Set<IsoDate>, frontier?: IsoDate) {
+function useDayLines(days: IsoDate[], holidays: Set<IsoDate>, marks: DayMark[]) {
+  // Clé stable : la mesure ne repart que si les repères changent vraiment.
+  const marksKey = JSON.stringify(marks)
   const ref = useRef<HTMLTableSectionElement>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
-  const [pos, setPos] = useState<{ cls: string; x: number; w?: number }[]>([])
+  const [pos, setPos] = useState<{ key: string; cls: string; x: number; w?: number }[]>([])
   const [box, setBox] = useState({ top: 0, height: 0 })
   useLayoutEffect(() => {
     const thead = ref.current
@@ -262,10 +289,7 @@ function useDayLines(days: IsoDate[], today: IsoDate, holidays: Set<IsoDate>, fr
     const wrap = thead?.closest<HTMLElement>('.cal-wrap')
     if (!thead || !table || !wrap) return
     setHost(wrap)
-    const marks = [
-      { cls: 'today', d: today },
-      ...(frontier && frontier !== today ? [{ cls: 'frontier', d: frontier }] : []),
-    ]
+    const marks = JSON.parse(marksKey) as DayMark[]
     const measure = () => {
       // Bordure exacte (clientLeft/clientTop sont arrondis à l'entier).
       const cs = getComputedStyle(wrap)
@@ -278,11 +302,12 @@ function useDayLines(days: IsoDate[], today: IsoDate, holidays: Set<IsoDate>, fr
       setPos([
         // Jours fériés : une colonne hachurée d'un seul tenant, sous les traits.
         ...days.flatMap((d, i) =>
-          holidays.has(d) && heads[i] ? [{ cls: `holiday h-${d}`, x: x(heads[i]), w: heads[i].getBoundingClientRect().width }] : [],
+          holidays.has(d) && heads[i] ? [{ key: `holiday-${d}`, cls: 'holiday', x: x(heads[i]), w: heads[i].getBoundingClientRect().width }] : [],
         ),
-        ...marks.flatMap(({ cls, d }) => {
+        ...marks.flatMap(({ cls, d, after }, i) => {
           const th = heads[days.indexOf(d)]
-          return th ? [{ cls, x: x(th) - 2 }] : []
+          if (!th) return []
+          return [{ key: `${cls}-${d}-${i}`, cls, x: after ? x(th) + th.getBoundingClientRect().width : x(th) - 2 }]
         }),
       ])
       const h = thead.getBoundingClientRect()
@@ -293,11 +318,11 @@ function useDayLines(days: IsoDate[], today: IsoDate, holidays: Set<IsoDate>, fr
     const ro = new ResizeObserver(measure)
     ro.observe(table)
     return () => ro.disconnect()
-  }, [days, today, holidays, frontier])
+  }, [days, holidays, marksKey])
   const portal =
     host &&
     createPortal(
-      pos.map((p) => <div key={p.cls} className={`cal-line ${p.cls}`} style={p.w ? { left: p.x, width: p.w, top: box.top - 2, height: box.height + 2 } : { left: p.x, top: box.top, height: box.height }} />),
+      pos.map((p) => <div key={p.key} className={`cal-line ${p.cls}`} style={p.w ? { left: p.x, width: p.w, top: box.top - 2, height: box.height + 2 } : { left: p.x, top: box.top, height: box.height }} />),
       host,
     )
   return { ref, portal }

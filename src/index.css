@@ -15,6 +15,11 @@
   --accent-hover: #3730a3;
   --accent-soft: #eef0ff;
   --accent-ink: #312e81;
+  /* Repères des calendriers au jour : case du jour pleine + trait vertical continu */
+  --mark-today: var(--accent);
+  --mark-milestone: #db2777;
+  --mark-phase: #0891b2;
+  --mark-checked: #15803d;
   --ok: #2f6b43;
   --ok-soft: #e3f4e8;
   --warn: #c2410c;
@@ -292,12 +297,15 @@ table.cal thead tr.h-kd th { top: 80px; height: 18px; position: sticky; overflow
 table.cal thead tr.h-week th.on, table.cal thead tr.h-sprint th.on { background: #f1f2f5; color: var(--text-ink); border-radius: 4px; padding: 0 6px; font-size: 11px; font-weight: 500; text-align: left; overflow: hidden; white-space: nowrap; max-width: 0; text-overflow: ellipsis; }
 table.cal thead tr.h-day th { top: 100px; height: 30px; width: 32px; min-width: 32px; line-height: 13px; position: sticky; font-size: 12px; font-weight: 600; color: var(--text); border-radius: 4px; }
 table.cal thead tr.h-phase th.on { background: #e8e6fb; color: var(--accent-ink); border-radius: 4px; padding: 0 6px; overflow: hidden; white-space: nowrap; max-width: 0; text-overflow: ellipsis; text-align: left; }
-table.cal thead tr.h-kd .kf { position: absolute; left: 9px; top: 1px; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 16px; padding: 0 7px 0 4px; border-radius: 8px; background: #2b2e38; color: #fff; font-size: 10px; font-weight: 600; white-space: nowrap; }
+table.cal thead tr.h-kd .kf { position: absolute; left: 9px; top: 1px; z-index: 2; display: inline-flex; align-items: center; gap: 5px; height: 16px; padding: 0 7px 0 4px; border-radius: 8px; background: var(--mark-milestone); color: #fff; font-size: 10px; font-weight: 600; white-space: nowrap; }
 table.cal thead tr.h-kd .kf i { width: 7px; height: 7px; background: #fff; transform: rotate(45deg); }
-table.cal .h-day th.kd { box-shadow: inset 0 2px 0 #2b2e38; }
 table.cal .h-day .dow { display: block; font-size: 10px; font-weight: 400; color: var(--text-2); }
-table.cal .h-day th.today { background: var(--accent); color: #fff; }
-table.cal .h-day th.today .dow { color: #fff; }
+/* Cases de jour des repères, comme « aujourd'hui » : la plus importante gagne (ordre des règles). */
+table.cal .h-day th.phase-start { background: var(--mark-phase); color: #fff; }
+table.cal .h-day th.checked-end { background: var(--mark-checked); color: #fff; }
+table.cal .h-day th.kd { background: var(--mark-milestone); color: #fff; }
+table.cal .h-day th.today { background: var(--mark-today); color: #fff; }
+table.cal .h-day th:is(.today, .kd, .phase-start, .checked-end) .dow { color: #fff; opacity: .85; }
 table.cal .h-day th.holiday { color: var(--text-2); }
 table.cal th.sticky {
   position: sticky; left: 0; z-index: 3; background: var(--surface); text-align: left; padding: 0 8px;
@@ -842,7 +850,6 @@ table.cal thead th.nav-end .cal-nav { left: 2px; }
 /* En-tête collant opaque : les interstices entre cases (et la marge au-dessus) restent blancs au défilement */
 table.cal thead th { box-shadow: 0 0 0 2px var(--surface); }
 table.cal thead tr:first-child th { box-shadow: 0 0 0 2px var(--surface), 0 -8px 0 2px var(--surface); }
-table.cal .h-day th.kd { box-shadow: inset 0 2px 0 #2b2e38, 0 0 0 2px var(--surface); }
 table.cal thead tr.h-week th.on.selectable:hover, table.cal thead tr.h-sprint th.on.selectable:hover, table.cal thead tr.h-phase th.on.selectable:hover { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px var(--surface); }
 table.cal.agg thead tr.h-period th.today { box-shadow: inset 0 -2px 0 var(--accent), 0 0 0 2px var(--surface); }
 
@@ -878,8 +885,11 @@ table.cal thead tr.h-day th.sticky .cal-today:disabled { opacity: .45; cursor: d
 /* Repères verticaux du calendrier au jour (aujourd'hui, début du staffing) : un trait continu et opaque,
    posé par-dessus le corps du tableau, sous l'en-tête et la colonne des libellés qui restent collés. */
 .cal-line { position: absolute; width: 2px; z-index: 1; pointer-events: none; }
-.cal-line.today { background: var(--accent); }
+.cal-line.today { background: var(--mark-today); }
 .cal-line.frontier { background: var(--frontier-line, #8a8f9c); }
+.cal-line.milestone { background: var(--mark-milestone); }
+.cal-line.phase { background: var(--mark-phase); }
+.cal-line.checked { background: var(--mark-checked); }
 /* Le corps du tableau ne hachure plus ses cellules fériées : la colonne continue s'en charge. */
 table.cal tbody td.cell.holiday { background: none !important; }
 .cal-line.holiday { background: repeating-linear-gradient(135deg, #c9ccd4 0 3px, #eeeff2 3px 7px); border-radius: 4px; }

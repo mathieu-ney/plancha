@@ -1047,7 +1047,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       <div className="card cal-wrap" ref={sel.wrapRef} tabIndex={0} onKeyDown={clip.onKeyDown}>
         <table className={`cal ${scale === 'day' ? '' : 'agg'}${grouping === 'prestation' ? ' by-presta' : ''}`}>
           {scale === 'day' ? (
-            <CalendarHead days={days} settings={settings} holidays={holidays} today={today} frontier={frontier} nav={{ start, setStart }} onDayClick={(d, e) => sel.selectCol(d, e)}
+            <CalendarHead days={days} settings={settings} holidays={holidays} today={today} frontier={frontier} checkedUntil={checked} nav={{ start, setStart }} onDayClick={(d, e) => sel.selectCol(d, e)}
             onRangeClick={(period, e) => sel.selectCols(period, e)}
           />
           ) : (
