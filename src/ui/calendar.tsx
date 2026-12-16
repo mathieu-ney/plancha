@@ -15,6 +15,8 @@ import { dayClass, weekNumber, type Grouping } from './calendarUtils'
  */
 export const PHASE_COLORS = ['#0891b2', '#d97706', '#7c3aed', '#0d9488', '#b45309', '#2563eb']
 const phaseColor = (i: number) => PHASE_COLORS[i % PHASE_COLORS.length]
+/** Trait de début de phase : la couleur de la phase éclaircie, proche de la teinte de son bandeau, pour rester discret. */
+const phaseLine = (i: number) => `color-mix(in srgb, ${phaseColor(i)} 45%, #fff)`
 
 const MONTHS = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const DOW = ['', 'L', 'M', 'M', 'J', 'V']
@@ -47,9 +49,9 @@ export function CalendarHead({
   onRangeClick?: (period: IsoDate[], e: MouseEvent) => void
 }) {
   const { phases, sprints, keyDates } = settings
-  const phaseStart = new Map(phases.map((p, i) => [p.start_date, { name: p.name, color: phaseColor(i) }]))
+  const phaseStart = new Map(phases.map((p, i) => [p.start_date, { name: p.name, color: phaseLine(i) }]))
   const lines = useDayLines(days, holidays, [
-    ...phases.map((p, i) => ({ cls: 'phase', d: p.start_date, color: phaseColor(i) })),
+    ...phases.map((p, i) => ({ cls: 'phase', d: p.start_date, color: phaseLine(i) })),
     ...keyDates.map((k) => ({ cls: 'milestone', d: k.date })),
     ...(checkedUntil ? [{ cls: 'checked', d: checkedUntil, after: true }] : []),
     ...(frontier && frontier !== today ? [{ cls: 'frontier', d: frontier }] : []),
