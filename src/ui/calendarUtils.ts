@@ -65,7 +65,7 @@ export function useFitWeeks(wrapRef: RefObject<HTMLElement | null>, setWeeks: (n
   const fit = useCallback(() => {
     const wrap = wrapRef.current
     const table = wrap?.querySelector('table')
-    const dayCells = wrap?.querySelectorAll<HTMLElement>('thead tr.h-day th:not(.sticky)')
+    const dayCells = wrap?.querySelectorAll<HTMLElement>('thead tr.h-day th:not(.sticky):not(.nav-end)')
     if (!wrap || !table || !dayCells || dayCells.length < 2) return
     const pitch = dayCells[1].offsetLeft - dayCells[0].offsetLeft
     if (pitch <= 0) return
