@@ -65,7 +65,7 @@ Mesuré sur le code au commit `4d99f9c`. Les causes, par ordre d'importance :
 
 ---
 
-## Lot C — Règles d'écriture en code pur
+## Lot C — Règles d'écriture en code pur (fait le 17/12/2026, résultats dans PERF.md)
 
 **But** : sortir la logique métier des écritures de la couche SQL, pour pouvoir l'exécuter dans le navigateur (saisie immédiate, lot D) et plus tard sur le serveur (hébergement). Aucun effet visible.
 

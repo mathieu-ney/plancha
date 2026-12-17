@@ -19,7 +19,7 @@ Un lot à la fois, présenté avec les mesures avant / après. Aucun changement 
 | 0 — Banc de mesure | Projet de démo volumineux, scénarios rejouables, mesure sur l'appli compilée, chiffres de départ (ce document) | fait |
 | A — Gains rapides | Formateur de nombres partagé ; fériés et infos de chaque jour calculés une fois ; rectangle de sélection sans redessiner la grille ; totaux Sprint / Mois / Phases pré-calculés ; largeur recalculée au redimensionnement seulement | fait |
 | B — Rendu ligne par ligne | Lignes en composants mémorisés ; sélection et saisie dans un petit état commun écouté par ligne ; infobulles calculées au survol | fait |
-| C — Règles d'écriture en code pur | Imputation, congés, collages, affectation, réalisé, retouches du plan : sortis de `src/data` vers `src/domain`, testés ; la couche de données lit, applique, écrit la différence | à faire |
+| C — Règles d'écriture en code pur | Imputation, congés, collages, affectation, réalisé, retouches du plan : sortis de `src/data` vers `src/domain`, testés ; la couche de données lit, applique, écrit la différence | fait |
 | D — Projet en mémoire, saisie immédiate | Projet chargé une fois ; chaque saisie appliquée tout de suite puis enregistrée en arrière-plan (retour arrière si erreur) ; fin du rechargement global après chaque écriture | à faire |
 
 Écarté : PGlite dans un Web Worker (PGlite disparaît à l'hébergement).
@@ -136,3 +136,31 @@ Lecture :
 - **Reste au-dessus de la cible : la semaine suivante du Staffing** (66 ms par rôle, 268 ms par prestation). Changer de semaine change toutes les cases : chaque ligne doit être redessinée, la mémorisation n'y peut rien. Seule la virtualisation des lignes (option du lot B, non faite) réduirait ce temps.
 - Ouverture, saisie et rechargement : écarts dans le bruit de mesure, qui est fort sur ces scénarios (la première mesure du lot B donnait, au Staffing par rôle, ouverture 373 ms, saisie 519 ms, rechargement 302 ms ; par prestation, ouverture 1 061 ms). Ils dépendent de l'écriture et du rechargement global (lots C et D).
 - Affichage identique : HTML des calendriers comparé ligne à ligne entre lot A et lot B (Staffing par rôle et par prestation aux quatre échelles, Plan de charge par rôle et par prestation), infobulles des cases comparées après survol de chaque case (7 803 infobulles) ; aucune différence.
+
+### Lot C — 17/12/2026
+
+Règles d'écriture sorties de `src/data` vers trois modules en code pur, testés : [staffingModel.ts](../src/domain/staffingModel.ts) (saisie, période, affectation, collage, congés, « Déplacer… », annulations), [planEdit.ts](../src/domain/planEdit.ts) (saisie du plan, nouvelle ressource générique, collage, congés, annulation) et [actualEdit.ts](../src/domain/actualEdit.ts) (saisie et collage du réalisé, retour au staffing, annulation). Chaque commande prend l'état utile et renvoie les changements, le message, les manquants et l'instantané pour Ctrl + Z ; la couche de données charge cet état, applique la commande et écrit les changements dans la même transaction. Signatures des écrans inchangées ; répartition automatique (`spread*`) inchangée.
+
+Mesure dans les mêmes conditions que les lots A et B (appli compilée en mode « perf », 1500 × 900, médiane en ms, **avant → après**) : commit `3d8831d` puis lot C, l'un après l'autre sur la même origine.
+
+| Scénario | Staffing · par rôle | Staffing · par prestation | Plan · par rôle | Plan · par prestation |
+|---|---|---|---|---|
+| Ouvrir le calendrier | 432 → 363 | 616 → 656 | 336 → 246 | 306 → 312 |
+| Semaine suivante / précédente | 41 → 55 | 155 → 162 | 49 → 32 | 39 → 42 |
+| Clic sur une case | 10 → 10 | 32 → 41 | 11 → 6 | 10 → 8 |
+| Flèche dans la grille | 1 → 1 | 1 → 1 | 1 → 1 | 3 → 3 |
+| Cliquer-glisser (par pas) | 3 → 3 | 13 → 11 | 4 → 4 | 3 → 4 |
+| Échelle Jour → Mois | 43 → 35 | — | — | — |
+| Échelle Mois → Jour | 60 → 53 | — | — | — |
+| Saisie + Entrée : valeur affichée | 513 → 440 | 579 → 576 | 228 → 211 | 213 → 226 |
+| Saisie + Entrée : écran stable | 515 → 441 | 586 → 577 | 229 → 211 | 213 → 226 |
+| Rechargement après une écriture | 311 → 247 | 272 → 239 | 194 → 212 | 183 → 206 |
+
+Lecture :
+
+- **Aucune perte au banc.** Le lot ne change que l'écriture : la saisie reste au même niveau (−73 ms, −3 ms, −17 ms, +13 ms selon la colonne). Les autres écarts, dans les deux sens, sont du bruit de mesure : ces scénarios ne passent pas par le code modifié.
+- Le gain viendra au lot D : les commandes pures pourront s'appliquer tout de suite dans le navigateur, avant l'enregistrement.
+- **Comportement identique**, vérifié de trois façons :
+  - Le même scénario de 104 commandes, joué sur l'ancienne version puis sur le lot C dans une base de démo fraîche, donne les mêmes résultats. Il couvre chaque commande : saisie, période, affectation, collage (aperçu, filtre, Suppr), congés, « Déplacer… » sur des congés posés après coup, réalisé sur semaines proposées et saisies, retour au staffing, retouches et congés du plan, nouvelle ressource générique, annulations, refus (férié, semaine terminée, pas de 0,25 j, version enregistrée). Messages, manquants et écarts sont identiques, ainsi que les tables finales, comparées ligne à ligne (charge staffée, congés, réalisé, semaines saisies, charge planifiée, absences, états de répartition, ressources génériques). Seules différences : l'ordre des lignes dans les instantanés de Ctrl + Z, et le choix entre deux parts égales retirées par un congé. Ce choix départage par identifiant, tiré au hasard à chaque rechargement de la démo : deux passages du lot C diffèrent de la même façon entre eux.
+  - Essai à la main des saisies, congés et Ctrl + Z au Staffing et au Plan de charge.
+  - 32 nouveaux tests sur les commandes (135 tests au total).

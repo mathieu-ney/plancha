@@ -4,25 +4,15 @@
  */
 import type { Transaction } from '@electric-sql/pglite'
 import { allocateLines, allocateLocal, type Strategy } from '../domain/allocation'
-import { isWeekend, type IsoDate } from '../domain/dates'
-import { fmtQ } from '../domain/format'
+import { type IsoDate } from '../domain/dates'
 import { holidaySet, workingDays } from '../domain/holidays'
-import { imputeEdit } from '../domain/imputation'
+import * as cmd from '../domain/planEdit'
+import type { GenericResource, PasteResult, PlanChanges, PlanEditState, PlannedAbsence, PlannedLoad, PlannedSnapshot } from '../domain/planEdit'
 import { getDb } from '../db/client'
 import { select, writeTx } from './sql'
 import { assertEditable } from './versionLock'
 
-export type GenericResource = {
-  id: string
-  role_id: string
-  rank: number
-  label: string
-}
-
-export type PlannedLoad = { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }
-
-/** Absence d'une ressource générique un jour donné (SPEC 1.5) : calculée, ou saisie « C » (manual). */
-export type PlannedAbsence = { generic_resource_id: string; date: IsoDate; days: number; manual: boolean }
+export type { GenericResource, PasteResult, PlannedAbsence, PlannedLoad, PlannedSnapshot }
 
 export type AllocationState = {
   phase_id: string
@@ -621,16 +611,106 @@ export function resetPhaseRole(versionId: string, phaseId: string, roleId: strin
   })
 }
 
-// ───────────── Retouches à la main ─────────────
+// ───────────── Retouches à la main (règles : src/domain/planEdit.ts) ─────────────
 
-async function absenceOn(tx: Transaction, versionId: string, resourceId: string, date: IsoDate): Promise<number> {
-  const { rows } = await tx.query<{ days: number }>(
-    `select days::float8 as days from planned_absence where version_id = $1 and generic_resource_id = $2 and date = $3`,
-    [versionId, resourceId, date],
-  )
-  return rows[0]?.days ?? 0
+/**
+ * Charge la version telle que les retouches en ont besoin : structure du projet,
+ * totaux planifiés par prestation × rôle, et la charge et les absences des seules
+ * cases `keys` (celles que la commande peut toucher).
+ */
+async function loadPlanEdit(tx: Transaction, versionId: string, keys: { resourceId: string; date: IsoDate }[]): Promise<PlanEditState> {
+  const ctx = await context(tx, versionId)
+  const q = async <T>(sql: string, params: unknown[] = []) => (await tx.query<T>(sql, params)).rows
+  const cellArgs = [versionId, keys.map((k) => k.resourceId), keys.map((k) => k.date)]
+  const [phases, prestations, roles, resources, lines, totals, loads, absences, allocations] = await Promise.all([
+    q<PlanEditState['phases'][number]>(
+      `select id, start_date::text as s, end_date::text as e from phase where project_id = $1 order by sort_order`,
+      [ctx.projectId],
+    ),
+    q<PlanEditState['prestations'][number]>(
+      `select id, phase_id, label from prestation where project_id = $1 order by sort_order, label`,
+      [ctx.projectId],
+    ),
+    q<PlanEditState['roles'][number]>(`select id, label from role`),
+    q<GenericResource>(`select id, role_id, rank, label from generic_resource where project_id = $1`, [ctx.projectId]),
+    q<PlanEditState['lines'][number]>(
+      `select prestation_id, role_id, days::float8 as days from load_line where version_id = $1`,
+      [versionId],
+    ),
+    q<PlanEditState['totals'][number]>(
+      `select pl.prestation_id, g.role_id, sum(pl.days)::float8 as days
+       from planned_load pl join generic_resource g on g.id = pl.generic_resource_id
+       where pl.version_id = $1 group by pl.prestation_id, g.role_id`,
+      [versionId],
+    ),
+    q<PlannedLoad>(
+      `select pl.prestation_id, pl.generic_resource_id, pl.date::text as date, pl.days::float8 as days
+       from planned_load pl join (select distinct unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
+         on pl.generic_resource_id = t.r and pl.date = t.d
+       where pl.version_id = $1`,
+      cellArgs,
+    ),
+    q<PlannedAbsence>(
+      `select a.generic_resource_id, a.date::text as date, a.days::float8 as days, a.manual
+       from planned_absence a join (select distinct unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
+         on a.generic_resource_id = t.r and a.date = t.d
+       where a.version_id = $1`,
+      cellArgs,
+    ),
+    q<PlanEditState['allocations'][number]>(`select phase_id, role_id, status, strategy from plan_allocation where version_id = $1`, [
+      versionId,
+    ]),
+  ])
+  return { holidays: ctx.holidays, phases, prestations, roles, resources, lines, totals, loads, absences, allocations }
 }
 
+/** Écrit les changements d'une retouche : ressources créées, cases et absences réécrites, états de répartition. */
+async function writePlanChanges(tx: Transaction, versionId: string, ch: PlanChanges): Promise<void> {
+  for (const r of ch.resources) {
+    await tx.query(
+      `insert into generic_resource (id, project_id, role_id, rank, label)
+       select $1, v.project_id, $2, $3, $4 from plan_version v where v.id = $5`,
+      [r.id, r.role_id, r.rank, r.label, versionId],
+    )
+  }
+  if (ch.cells.length) {
+    await tx.query(
+      `delete from planned_load pl using (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
+       where pl.version_id = $1 and pl.generic_resource_id = t.r and pl.date = t.d`,
+      [versionId, ch.cells.map((k) => k.resourceId), ch.cells.map((k) => k.date)],
+    )
+  }
+  if (ch.loads.length) {
+    await tx.query(
+      `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
+       select $1, unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::date[]), unnest($5::numeric[])`,
+      [versionId, ch.loads.map((r) => r.prestation_id), ch.loads.map((r) => r.generic_resource_id), ch.loads.map((r) => r.date), ch.loads.map((r) => r.days)],
+    )
+  }
+  if (ch.absenceCells.length) {
+    await tx.query(
+      `delete from planned_absence a using (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
+       where a.version_id = $1 and a.generic_resource_id = t.r and a.date = t.d`,
+      [versionId, ch.absenceCells.map((k) => k.resourceId), ch.absenceCells.map((k) => k.date)],
+    )
+  }
+  await insertAbsences(
+    tx,
+    versionId,
+    ch.absences.map((a) => ({ resourceId: a.generic_resource_id, date: a.date, days: a.days, manual: a.manual })),
+  )
+  for (const a of ch.allocations) {
+    await tx.query(
+      `insert into plan_allocation (version_id, phase_id, role_id, status, strategy) values ($1, $2, $3, $4, $5)
+       on conflict (version_id, phase_id, role_id)
+       do update set status = excluded.status, strategy = excluded.strategy, updated_at = now()`,
+      [versionId, a.phase_id, a.role_id, a.status, a.strategy],
+    )
+  }
+  for (const a of ch.removedAllocations) {
+    await tx.query(`delete from plan_allocation where version_id = $1 and phase_id = $2 and role_id = $3`, [versionId, a.phase_id, a.role_id])
+  }
+}
 
 /**
  * Fixe la charge d'une ressource générique un jour donné. Sans filtre, la
@@ -644,106 +724,11 @@ export function setPlannedCell(
   days: number,
   prestationFilter: string | null,
 ): Promise<string> {
-  return writeTx(async (tx) => applyPlannedCell(tx, await context(tx, versionId), versionId, resourceId, date, days, prestationFilter))
-}
-
-/** Retouche d'une cellule dans une transaction ouverte (saisie ou collage). */
-async function applyPlannedCell(
-  tx: Transaction,
-  ctx: Ctx,
-  versionId: string,
-  resourceId: string,
-  date: IsoDate,
-  days: number,
-  prestationFilter: string | null,
-): Promise<string> {
-  {
-    if (days < 0 || days > 1 || days * 4 !== Math.trunc(days * 4)) throw new Error('Charge au pas de 0,25 j, 1 j au plus.')
-    if (isWeekend(date) || ctx.holidays.has(date)) throw new Error('Jour non ouvré : aucune charge possible.')
-    const absent = await absenceOn(tx, versionId, resourceId, date)
-    if (days > 1 - absent + 1e-9) {
-      throw new Error(absent >= 1 ? 'Jour de congé : aucune charge possible.' : `Congé de ${fmtQ(absent * 4)} j ce jour-là : ${fmtQ((1 - absent) * 4)} j de charge au plus.`)
-    }
-
-    const { rows: gr } = await tx.query<{ role_id: string }>(`select role_id from generic_resource where id = $1`, [
-      resourceId,
-    ])
-    const roleId = gr[0]?.role_id
-    if (!roleId) throw new Error('Ressource introuvable.')
-    const { rows: cell } = await tx.query<{ prestation_id: string; days: number }>(
-      `select prestation_id, days::float8 as days from planned_load
-       where version_id = $1 and generic_resource_id = $2 and date = $3`,
-      [versionId, resourceId, date],
-    )
-    const parts = new Map(cell.map((c) => [c.prestation_id, Math.round(c.days * 4)]))
-    const labels = new Map<string, string>()
-    let phaseId: string
-    let moves: Map<string, number>
-
-    if (prestationFilter) {
-      const { rows } = await tx.query<{ phase_id: string; label: string }>(
-        `select phase_id, label from prestation where id = $1`,
-        [prestationFilter],
-      )
-      phaseId = rows[0].phase_id
-      labels.set(prestationFilter, rows[0].label)
-      const others = [...parts].filter(([id]) => id !== prestationFilter).reduce((s, [, q]) => s + q, 0)
-      if (others + days * 4 > 4) throw new Error('Plus de 1 j ce jour-là pour cette ressource.')
-      moves = new Map([[prestationFilter, days * 4 - (parts.get(prestationFilter) ?? 0)]])
-      parts.set(prestationFilter, days * 4)
-    } else {
-      const { rows: ph } = await tx.query<{ id: string }>(
-        `select ph.id from phase ph join plan_version v on v.project_id = ph.project_id
-         where v.id = $1 and $2::date between ph.start_date and ph.end_date`,
-        [versionId, date],
-      )
-      if (!ph[0]) throw new Error('Ce jour n’appartient à aucune phase.')
-      phaseId = ph[0].id
-      const { rows: lines } = await tx.query<{ id: string; label: string; line: number; planned: number }>(
-        `select p.id, p.label, l.days::float8 as line,
-           coalesce((select sum(pl.days) from planned_load pl join generic_resource g on g.id = pl.generic_resource_id
-                     where pl.version_id = $1 and pl.prestation_id = p.id and g.role_id = $3), 0)::float8 as planned
-         from load_line l join prestation p on p.id = l.prestation_id
-         where l.version_id = $1 and p.phase_id = $2 and l.role_id = $3
-         order by p.sort_order, p.label`,
-        [versionId, phaseId, roleId],
-      )
-      if (lines.length === 0) throw new Error('Aucune ligne de charge pour ce rôle dans cette phase.')
-      lines.forEach((l) => labels.set(l.id, l.label))
-      const { rows: others } = await tx.query<{ id: string; label: string }>(
-        `select id, label from prestation where id = any($1::uuid[])`,
-        [[...parts.keys()]],
-      )
-      others.forEach((o) => labels.set(o.id, o.label))
-      const r = imputeEdit({
-        order: lines.map((l) => l.id),
-        deficit: new Map(lines.map((l) => [l.id, Math.round((l.line - l.planned) * 4)])),
-        parts,
-        delta: days * 4 - [...parts.values()].reduce((a, b) => a + b, 0),
-      })
-      moves = r.moves
-      for (const id of new Set([...parts.keys(), ...r.parts.keys()])) parts.set(id, r.parts.get(id) ?? 0)
-    }
-
-    for (const [id, q] of parts) {
-      if (!moves.get(id)) continue
-      await tx.query(
-        `delete from planned_load where version_id = $1 and prestation_id = $2 and generic_resource_id = $3 and date = $4`,
-        [versionId, id, resourceId, date],
-      )
-      if (q > 0) {
-        await tx.query(
-          `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days) values ($1, $2, $3, $4, $5)`,
-          [versionId, id, resourceId, date, q / 4],
-        )
-      }
-    }
-    await setAllocationStatus(tx, versionId, phaseId, roleId, 'manual', null)
-    return [...moves]
-      .filter(([, q]) => q !== 0)
-      .map(([id, q]) => `${q > 0 ? '+' : '−'}${fmtQ(q)} → ${labels.get(id) ?? '?'}`)
-      .join(', ')
-  }
+  return writeTx(async (tx) => {
+    const r = cmd.setPlannedCell(await loadPlanEdit(tx, versionId, [{ resourceId, date }]), { resourceId, date, days, prestationFilter })
+    await writePlanChanges(tx, versionId, r.changes)
+    return r.message
+  })
 }
 
 /**
@@ -759,116 +744,21 @@ export function addGenericResourceWithCell(
   prestationFilter: string | null,
 ): Promise<{ id: string; label: string; message: string }> {
   return writeTx(async (tx) => {
-    const ctx = await context(tx, versionId)
-    if (days <= 0) throw new Error('Saisissez une charge pour créer la ressource.')
-    const { rows: r } = await tx.query<{ label: string; rank: number }>(
-      `select r.label, coalesce((select max(g.rank) from generic_resource g where g.project_id = $1 and g.role_id = r.id), 0) + 1 as rank
-       from role r where r.id = $2`,
-      [ctx.projectId, roleId],
-    )
-    if (!r[0]) throw new Error('Rôle introuvable.')
-    const label = `${r[0].label} ${r[0].rank}`
-    const { rows } = await tx.query<{ id: string }>(
-      `insert into generic_resource (project_id, role_id, rank, label) values ($1, $2, $3, $4) returning id`,
-      [ctx.projectId, roleId, r[0].rank, label],
-    )
-    const message = await applyPlannedCell(tx, ctx, versionId, rows[0].id, date, days, prestationFilter)
-    return { id: rows[0].id, label, message }
+    const id = crypto.randomUUID()
+    const state = await loadPlanEdit(tx, versionId, [{ resourceId: id, date }])
+    const { changes, ...result } = cmd.addGenericResourceWithCell(state, { id, roleId, date, days, prestationFilter })
+    await writePlanChanges(tx, versionId, changes)
+    return result
   })
 }
 
 // ───────────── Collage (SPEC §4.6) et congés saisis (SPEC 1.5) ─────────────
 
-export type PlannedSnapshot = {
-  keys: { resourceId: string; date: IsoDate }[]
-  rows: { prestation_id: string; generic_resource_id: string; date: IsoDate; days: number }[]
-  /** Absences des cellules avant l'opération. */
-  absences: PlannedAbsence[]
-  /**
-   * Couples phase × rôle dont le collage a changé l'état (avant → après) : l'annulation
-   * remet l'état d'avant (« retouché à la main » disparaît) si personne ne l'a changé depuis.
-   */
-  statuses: { phase_id: string; role_id: string; before: string | null; strategy: string | null; after: string }[]
-}
-
-export type PasteResult = {
-  message: string
-  /** Cellules dont la valeur change. */
-  changed: number
-  /** Jours non placés (férié, congé, semaine validée). */
-  missing: { date: IsoDate; q: number; why: string; who: string }[]
-  /** Écart de total par ligne (clé de ligne → jours). */
-  gaps: Map<string, number>
-  snapshot: PlannedSnapshot
-}
-
-const ROLLBACK = Symbol('aperçu')
-
-/** Exécute `run` dans une transaction : écrite, ou annulée à la fin (aperçu). */
+/** Transaction écrite, ou lecture seule sans notification (aperçu). */
 async function maybeDry<T>(run: (tx: Transaction) => Promise<T>, dryRun: boolean): Promise<T> {
   if (!dryRun) return writeTx(run)
   const db = await getDb()
-  let result: T | undefined
-  try {
-    await db.transaction(async (tx) => {
-      result = await run(tx)
-      throw ROLLBACK
-    })
-  } catch (e) {
-    if (e !== ROLLBACK) throw e
-  }
-  return result!
-}
-
-/** État des cellules avant une opération (charge, absences, états de répartition), pour l'annuler. */
-async function readCells(tx: Transaction, versionId: string, keys: { resourceId: string; date: IsoDate }[]) {
-  const args = [versionId, keys.map((k) => k.resourceId), keys.map((k) => k.date)]
-  const { rows } = await tx.query<PlannedSnapshot['rows'][number]>(
-    `select pl.prestation_id, pl.generic_resource_id, pl.date::text as date, pl.days::float8 as days
-     from planned_load pl join (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
-       on pl.generic_resource_id = t.r and pl.date = t.d
-     where pl.version_id = $1`,
-    args,
-  )
-  const { rows: absences } = await tx.query<PlannedAbsence>(
-    `select a.generic_resource_id, a.date::text as date, a.days::float8 as days, a.manual
-     from planned_absence a join (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
-       on a.generic_resource_id = t.r and a.date = t.d
-     where a.version_id = $1`,
-    args,
-  )
-  return { rows, absences }
-}
-
-async function readStatuses(tx: Transaction, versionId: string) {
-  return (
-    await tx.query<{ phase_id: string; role_id: string; status: string; strategy: string | null }>(
-      `select phase_id, role_id, status, strategy from plan_allocation where version_id = $1`,
-      [versionId],
-    )
-  ).rows
-}
-
-/** Couples dont l'état a changé pendant l'opération (pour le remettre à l'annulation). */
-function changedStatuses(
-  before: Awaited<ReturnType<typeof readStatuses>>,
-  after: Awaited<ReturnType<typeof readStatuses>>,
-): PlannedSnapshot['statuses'] {
-  const prev = new Map(before.map((x) => [`${x.phase_id}|${x.role_id}`, x]))
-  const out: PlannedSnapshot['statuses'] = []
-  for (const x of after) {
-    const b = prev.get(`${x.phase_id}|${x.role_id}`)
-    if (b?.status !== x.status)
-      out.push({ phase_id: x.phase_id, role_id: x.role_id, before: b?.status ?? null, strategy: b?.strategy ?? null, after: x.status })
-  }
-  return out
-}
-
-async function resourceLabels(tx: Transaction, ids: string[]) {
-  const { rows } = await tx.query<{ id: string; label: string }>(`select id, label from generic_resource where id = any($1::uuid[])`, [
-    [...new Set(ids)],
-  ])
-  return new Map(rows.map((n) => [n.id, n.label]))
+  return db.transaction(run)
 }
 
 /**
@@ -886,56 +776,10 @@ export async function pastePlannedCells(
   opts: { clearAbsences?: boolean } = {},
 ): Promise<PasteResult> {
   return maybeDry(async (tx) => {
-    const ctx = await context(tx, versionId)
-    const keys = cells.map((c) => ({ resourceId: c.resourceId, date: c.date }))
-    const { rows, absences } = await readCells(tx, versionId, keys)
-    const statusesBefore = await readStatuses(tx, versionId)
-    const label = await resourceLabels(tx, keys.map((k) => k.resourceId))
-    const absent = new Map(absences.map((a) => [`${a.generic_resource_id}|${a.date}`, a.days]))
-    const current = (r: string, d: IsoDate) =>
-      rows.filter((x) => x.generic_resource_id === r && x.date === d && (!prestationFilter || x.prestation_id === prestationFilter)).reduce((a, x) => a + x.days, 0)
-    let changed = 0
-    const missing: PasteResult['missing'] = []
-    const gaps = new Map<string, number>()
-    for (const c of cells) {
-      if (ctx.holidays.has(c.date)) {
-        if (c.days > 0) missing.push({ date: c.date, q: c.days, why: 'férié', who: label.get(c.resourceId) ?? '' })
-        continue
-      }
-      let off = absent.get(`${c.resourceId}|${c.date}`) ?? 0
-      let touched = false
-      if (opts.clearAbsences && off > 0) {
-        await tx.query(`delete from planned_absence where version_id = $1 and generic_resource_id = $2 and date = $3`, [
-          versionId,
-          c.resourceId,
-          c.date,
-        ])
-        off = 0
-        touched = true
-      }
-      const before = current(c.resourceId, c.date)
-      const others = [...rows]
-        .filter((x) => x.generic_resource_id === c.resourceId && x.date === c.date && prestationFilter && x.prestation_id !== prestationFilter)
-        .reduce((a, x) => a + x.days, 0)
-      const room = Math.max(0, 1 - off - others)
-      const value = Math.min(c.days, room)
-      if (value < c.days) missing.push({ date: c.date, q: c.days - value, why: 'congé', who: label.get(c.resourceId) ?? '' })
-      if (Math.abs(before - value) >= 0.001) {
-        await applyPlannedCell(tx, ctx, versionId, c.resourceId, c.date, value, prestationFilter)
-        touched = true
-        gaps.set(c.resourceId, (gaps.get(c.resourceId) ?? 0) + value - before)
-      }
-      if (touched) changed++
-    }
-    const total = [...gaps.values()].reduce((a, b) => a + b, 0)
-    const statuses = changed ? changedStatuses(statusesBefore, await readStatuses(tx, versionId)) : []
-    return {
-      message: `${changed} cellule${changed > 1 ? 's' : ''} modifiée${changed > 1 ? 's' : ''} (${total >= 0 ? '+' : '−'}${fmtQ(Math.round(Math.abs(total) * 4))} j).`,
-      changed,
-      missing,
-      gaps,
-      snapshot: { keys, rows, absences, statuses },
-    }
+    const state = await loadPlanEdit(tx, versionId, cells)
+    const { changes, ...result } = cmd.pastePlannedCells(state, { cells, prestationFilter, clearAbsences: opts.clearAbsences })
+    if (!dryRun) await writePlanChanges(tx, versionId, changes)
+    return result
   }, dryRun)
 }
 
@@ -951,113 +795,18 @@ export async function setPlannedAbsences(
   days: number,
   dryRun = false,
 ): Promise<PasteResult> {
-  if (days < 0 || days > 1 || days * 4 !== Math.trunc(days * 4)) throw new Error('Congé au pas de 0,25 j, 1 j au plus.')
+  cmd.checkPlannedLeaveDays(days)
   return maybeDry(async (tx) => {
-    const ctx = await context(tx, versionId)
-    const keys = cells.map((c) => ({ resourceId: c.resourceId, date: c.date }))
-    const { rows, absences } = await readCells(tx, versionId, keys)
-    const statusesBefore = await readStatuses(tx, versionId)
-    const label = await resourceLabels(tx, keys.map((k) => k.resourceId))
-    const absent = new Map(absences.map((a) => [`${a.generic_resource_id}|${a.date}`, a]))
-    let changed = 0
-    const missing: PasteResult['missing'] = []
-    const gaps = new Map<string, number>()
-    // Charge retirée, par prestation (en quarts de jour).
-    const removed = new Map<string, number>()
-    for (const c of cells) {
-      if (isWeekend(c.date) || ctx.holidays.has(c.date)) {
-        if (days > 0) missing.push({ date: c.date, q: days, why: 'férié', who: label.get(c.resourceId) ?? '' })
-        continue
-      }
-      const prev = absent.get(`${c.resourceId}|${c.date}`)
-      if (Math.abs((prev?.days ?? 0) - days) < 0.001 && (days === 0 || prev?.manual)) continue
-      if (days > 0) {
-        await insertAbsences(tx, versionId, [{ resourceId: c.resourceId, date: c.date, days, manual: true }])
-      } else {
-        await tx.query(`delete from planned_absence where version_id = $1 and generic_resource_id = $2 and date = $3`, [
-          versionId,
-          c.resourceId,
-          c.date,
-        ])
-      }
-      changed++
-      const parts = rows.filter((x) => x.generic_resource_id === c.resourceId && x.date === c.date)
-      const load = parts.reduce((a, x) => a + x.days, 0)
-      if (load > 1 - days + 1e-9) {
-        await applyPlannedCell(tx, ctx, versionId, c.resourceId, c.date, 1 - days, null)
-        gaps.set(c.resourceId, (gaps.get(c.resourceId) ?? 0) - (load - (1 - days)))
-        const { rows: after } = await tx.query<{ prestation_id: string; days: number }>(
-          `select prestation_id, days::float8 as days from planned_load where version_id = $1 and generic_resource_id = $2 and date = $3`,
-          [versionId, c.resourceId, c.date],
-        )
-        for (const p of parts) {
-          const left = after.find((x) => x.prestation_id === p.prestation_id)?.days ?? 0
-          const q = Math.round((p.days - left) * 4)
-          if (q > 0) removed.set(p.prestation_id, (removed.get(p.prestation_id) ?? 0) + q)
-        }
-      }
-    }
-    const statuses = changed ? changedStatuses(statusesBefore, await readStatuses(tx, versionId)) : []
-    let message =
-      days >= 1
-        ? `${changed} jour${changed > 1 ? 's' : ''} de congé saisi${changed > 1 ? 's' : ''}.`
-        : days > 0
-        ? `Congé de ${fmtQ(days * 4)} j saisi sur ${changed} jour${changed > 1 ? 's' : ''}.`
-        : `${changed} congé${changed > 1 ? 's' : ''} retiré${changed > 1 ? 's' : ''}.`
-    if (removed.size) {
-      const { rows: names } = await tx.query<{ id: string; label: string }>(`select id, label from prestation where id = any($1::uuid[])`, [
-        [...removed.keys()],
-      ])
-      const name = new Map(names.map((n) => [n.id, n.label]))
-      message += ` ${[...removed].map(([id, q]) => `${fmtQ(q)} j de ${name.get(id) ?? '?'}`).join(', ')} retiré${[...removed.values()].reduce((a, b) => a + b, 0) > 4 ? 's' : ''} : à replacer.`
-    }
-    return { message, changed, missing, gaps, snapshot: { keys, rows, absences, statuses } }
+    const { changes, ...result } = cmd.setPlannedAbsences(await loadPlanEdit(tx, versionId, cells), { cells, days })
+    if (!dryRun) await writePlanChanges(tx, versionId, changes)
+    return result
   }, dryRun)
 }
 
 /** Annule un collage ou une saisie de congés : remet les cellules telles qu'elles étaient. */
 export function restorePlannedCells(versionId: string, snap: PlannedSnapshot): Promise<void> {
   return writeTx(async (tx) => {
-    await context(tx, versionId)
-    const args = [versionId, snap.keys.map((k) => k.resourceId), snap.keys.map((k) => k.date)]
-    await tx.query(
-      `delete from planned_load pl using (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
-       where pl.version_id = $1 and pl.generic_resource_id = t.r and pl.date = t.d`,
-      args,
-    )
-    await tx.query(
-      `delete from planned_absence a using (select unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
-       where a.version_id = $1 and a.generic_resource_id = t.r and a.date = t.d`,
-      args,
-    )
-    if (snap.rows.length) {
-      await tx.query(
-        `insert into planned_load (version_id, prestation_id, generic_resource_id, date, days)
-         select $1, unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::date[]), unnest($5::numeric[])`,
-        [versionId, snap.rows.map((r) => r.prestation_id), snap.rows.map((r) => r.generic_resource_id), snap.rows.map((r) => r.date), snap.rows.map((r) => r.days)],
-      )
-    }
-    await insertAbsences(
-      tx,
-      versionId,
-      (snap.absences ?? []).map((a) => ({ resourceId: a.generic_resource_id, date: a.date, days: a.days, manual: a.manual })),
-    )
-    // États de répartition d'avant, sauf si le couple a changé d'état depuis.
-    for (const x of snap.statuses) {
-      if (x.before === null) {
-        await tx.query(`delete from plan_allocation where version_id = $1 and phase_id = $2 and role_id = $3 and status = $4`, [
-          versionId,
-          x.phase_id,
-          x.role_id,
-          x.after,
-        ])
-      } else {
-        await tx.query(
-          `update plan_allocation set status = $5, strategy = $6, updated_at = now()
-           where version_id = $1 and phase_id = $2 and role_id = $3 and status = $4`,
-          [versionId, x.phase_id, x.role_id, x.after, x.before, x.strategy],
-        )
-      }
-    }
+    const changes = cmd.restorePlannedCells(await loadPlanEdit(tx, versionId, snap.keys), snap)
+    await writePlanChanges(tx, versionId, changes)
   })
 }
