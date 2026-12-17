@@ -6,9 +6,7 @@ import type { Transaction } from '@electric-sql/pglite'
 import { allocateLines, allocateLocal, type Strategy } from '../domain/allocation'
 import { type IsoDate } from '../domain/dates'
 import { holidaySet, workingDays } from '../domain/holidays'
-import * as cmd from '../domain/planEdit'
-import type { GenericResource, PasteResult, PlanChanges, PlanEditState, PlannedAbsence, PlannedLoad, PlannedSnapshot } from '../domain/planEdit'
-import { getDb } from '../db/client'
+import type { GenericResource, PasteResult, PlanChanges, PlannedAbsence, PlannedLoad, PlannedSnapshot } from '../domain/planEdit'
 import { select, writeTx } from './sql'
 import { assertEditable } from './versionLock'
 
@@ -611,61 +609,10 @@ export function resetPhaseRole(versionId: string, phaseId: string, roleId: strin
   })
 }
 
-// ───────────── Retouches à la main (règles : src/domain/planEdit.ts) ─────────────
-
-/**
- * Charge la version telle que les retouches en ont besoin : structure du projet,
- * totaux planifiés par prestation × rôle, et la charge et les absences des seules
- * cases `keys` (celles que la commande peut toucher).
- */
-async function loadPlanEdit(tx: Transaction, versionId: string, keys: { resourceId: string; date: IsoDate }[]): Promise<PlanEditState> {
-  const ctx = await context(tx, versionId)
-  const q = async <T>(sql: string, params: unknown[] = []) => (await tx.query<T>(sql, params)).rows
-  const cellArgs = [versionId, keys.map((k) => k.resourceId), keys.map((k) => k.date)]
-  const [phases, prestations, roles, resources, lines, totals, loads, absences, allocations] = await Promise.all([
-    q<PlanEditState['phases'][number]>(
-      `select id, start_date::text as s, end_date::text as e from phase where project_id = $1 order by sort_order`,
-      [ctx.projectId],
-    ),
-    q<PlanEditState['prestations'][number]>(
-      `select id, phase_id, label from prestation where project_id = $1 order by sort_order, label`,
-      [ctx.projectId],
-    ),
-    q<PlanEditState['roles'][number]>(`select id, label from role`),
-    q<GenericResource>(`select id, role_id, rank, label from generic_resource where project_id = $1`, [ctx.projectId]),
-    q<PlanEditState['lines'][number]>(
-      `select prestation_id, role_id, days::float8 as days from load_line where version_id = $1`,
-      [versionId],
-    ),
-    q<PlanEditState['totals'][number]>(
-      `select pl.prestation_id, g.role_id, sum(pl.days)::float8 as days
-       from planned_load pl join generic_resource g on g.id = pl.generic_resource_id
-       where pl.version_id = $1 group by pl.prestation_id, g.role_id`,
-      [versionId],
-    ),
-    q<PlannedLoad>(
-      `select pl.prestation_id, pl.generic_resource_id, pl.date::text as date, pl.days::float8 as days
-       from planned_load pl join (select distinct unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
-         on pl.generic_resource_id = t.r and pl.date = t.d
-       where pl.version_id = $1`,
-      cellArgs,
-    ),
-    q<PlannedAbsence>(
-      `select a.generic_resource_id, a.date::text as date, a.days::float8 as days, a.manual
-       from planned_absence a join (select distinct unnest($2::uuid[]) as r, unnest($3::date[]) as d) t
-         on a.generic_resource_id = t.r and a.date = t.d
-       where a.version_id = $1`,
-      cellArgs,
-    ),
-    q<PlanEditState['allocations'][number]>(`select phase_id, role_id, status, strategy from plan_allocation where version_id = $1`, [
-      versionId,
-    ]),
-  ])
-  return { holidays: ctx.holidays, phases, prestations, roles, resources, lines, totals, loads, absences, allocations }
-}
+// ───────────── Retouches à la main (règles : src/domain/planEdit.ts, appliquées par projectStore.ts) ─────────────
 
 /** Écrit les changements d'une retouche : ressources créées, cases et absences réécrites, états de répartition. */
-async function writePlanChanges(tx: Transaction, versionId: string, ch: PlanChanges): Promise<void> {
+export async function writePlanChanges(tx: Transaction, versionId: string, ch: PlanChanges): Promise<void> {
   for (const r of ch.resources) {
     await tx.query(
       `insert into generic_resource (id, project_id, role_id, rank, label)
@@ -710,103 +657,4 @@ async function writePlanChanges(tx: Transaction, versionId: string, ch: PlanChan
   for (const a of ch.removedAllocations) {
     await tx.query(`delete from plan_allocation where version_id = $1 and phase_id = $2 and role_id = $3`, [versionId, a.phase_id, a.role_id])
   }
-}
-
-/**
- * Fixe la charge d'une ressource générique un jour donné. Sans filtre, la
- * variation est imputée selon SPEC §4.2 ; avec un filtre, seule la part de
- * cette prestation change. Renvoie la dernière imputation (« +0,25 → Lot 2 »).
- */
-export function setPlannedCell(
-  versionId: string,
-  resourceId: string,
-  date: IsoDate,
-  days: number,
-  prestationFilter: string | null,
-): Promise<string> {
-  return writeTx(async (tx) => {
-    const r = cmd.setPlannedCell(await loadPlanEdit(tx, versionId, [{ resourceId, date }]), { resourceId, date, days, prestationFilter })
-    await writePlanChanges(tx, versionId, r.changes)
-    return r.message
-  })
-}
-
-/**
- * Crée à la main une ressource générique du rôle (rang suivant), puis y saisit une
- * première charge : la ressource n'existe en base qu'avec de la charge. Renvoie son
- * identifiant et le message d'imputation.
- */
-export function addGenericResourceWithCell(
-  versionId: string,
-  roleId: string,
-  date: IsoDate,
-  days: number,
-  prestationFilter: string | null,
-): Promise<{ id: string; label: string; message: string }> {
-  return writeTx(async (tx) => {
-    const id = crypto.randomUUID()
-    const state = await loadPlanEdit(tx, versionId, [{ resourceId: id, date }])
-    const { changes, ...result } = cmd.addGenericResourceWithCell(state, { id, roleId, date, days, prestationFilter })
-    await writePlanChanges(tx, versionId, changes)
-    return result
-  })
-}
-
-// ───────────── Collage (SPEC §4.6) et congés saisis (SPEC 1.5) ─────────────
-
-/** Transaction écrite, ou lecture seule sans notification (aperçu). */
-async function maybeDry<T>(run: (tx: Transaction) => Promise<T>, dryRun: boolean): Promise<T> {
-  if (!dryRun) return writeTx(run)
-  const db = await getDb()
-  return db.transaction(run)
-}
-
-/**
- * Colle des valeurs dans le calendrier du plan (brouillon) : chaque jour
- * modifié est une retouche à la main, imputée comme une saisie (SPEC §4.2).
- * Les fériés ne reçoivent rien (non reportés) ; un jour de congé reçoit au plus
- * 1 − congé. `clearAbsences` (Suppr) retire aussi les congés des cellules.
- * `dryRun` : aperçu sans écrire.
- */
-export async function pastePlannedCells(
-  versionId: string,
-  cells: { resourceId: string; date: IsoDate; days: number }[],
-  prestationFilter: string | null,
-  dryRun = false,
-  opts: { clearAbsences?: boolean } = {},
-): Promise<PasteResult> {
-  return maybeDry(async (tx) => {
-    const state = await loadPlanEdit(tx, versionId, cells)
-    const { changes, ...result } = cmd.pastePlannedCells(state, { cells, prestationFilter, clearAbsences: opts.clearAbsences })
-    if (!dryRun) await writePlanChanges(tx, versionId, changes)
-    return result
-  }, dryRun)
-}
-
-/**
- * Congés saisis à la main dans le calendrier du plan (« C » = 1 j, « 0,5C »…), sur une
- * ou plusieurs cellules ; 0 retire le congé. Refusé sur un férié ou un week-end. Sur un
- * jour chargé, la charge au-delà de 1 − congé est retirée (retouche à la main) et le
- * message dit quoi replacer.
- */
-export async function setPlannedAbsences(
-  versionId: string,
-  cells: { resourceId: string; date: IsoDate }[],
-  days: number,
-  dryRun = false,
-): Promise<PasteResult> {
-  cmd.checkPlannedLeaveDays(days)
-  return maybeDry(async (tx) => {
-    const { changes, ...result } = cmd.setPlannedAbsences(await loadPlanEdit(tx, versionId, cells), { cells, days })
-    if (!dryRun) await writePlanChanges(tx, versionId, changes)
-    return result
-  }, dryRun)
-}
-
-/** Annule un collage ou une saisie de congés : remet les cellules telles qu'elles étaient. */
-export function restorePlannedCells(versionId: string, snap: PlannedSnapshot): Promise<void> {
-  return writeTx(async (tx) => {
-    const changes = cmd.restorePlannedCells(await loadPlanEdit(tx, versionId, snap.keys), snap)
-    await writePlanChanges(tx, versionId, changes)
-  })
 }

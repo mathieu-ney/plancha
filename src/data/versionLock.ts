@@ -37,10 +37,14 @@ const REFUSALS: Record<VersionEditState, string> = {
   archived: 'Version enregistrée : elle n’est plus modifiable.',
 }
 
-/** Refuse toute écriture sur une version non modifiable. */
-export async function assertEditable(tx: Transaction, versionId: string): Promise<VersionEditState> {
-  const state = await versionStateInTx(tx, versionId)
+/** Refuse une écriture sur une version non modifiable (état déjà connu : store du projet). */
+export function checkEditable(state: VersionEditState | null | undefined): VersionEditState {
   if (!state) throw new Error('Version introuvable.')
   if (!isEditable(state)) throw new Error(REFUSALS[state])
   return state
+}
+
+/** Refuse toute écriture sur une version non modifiable. */
+export async function assertEditable(tx: Transaction, versionId: string): Promise<VersionEditState> {
+  return checkEditable(await versionStateInTx(tx, versionId))
 }

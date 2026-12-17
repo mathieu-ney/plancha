@@ -20,7 +20,7 @@ Un lot à la fois, présenté avec les mesures avant / après. Aucun changement 
 | A — Gains rapides | Formateur de nombres partagé ; fériés et infos de chaque jour calculés une fois ; rectangle de sélection sans redessiner la grille ; totaux Sprint / Mois / Phases pré-calculés ; largeur recalculée au redimensionnement seulement | fait |
 | B — Rendu ligne par ligne | Lignes en composants mémorisés ; sélection et saisie dans un petit état commun écouté par ligne ; infobulles calculées au survol | fait |
 | C — Règles d'écriture en code pur | Imputation, congés, collages, affectation, réalisé, retouches du plan : sortis de `src/data` vers `src/domain`, testés ; la couche de données lit, applique, écrit la différence | fait |
-| D — Projet en mémoire, saisie immédiate | Projet chargé une fois ; chaque saisie appliquée tout de suite puis enregistrée en arrière-plan (retour arrière si erreur) ; fin du rechargement global après chaque écriture | à faire |
+| D — Projet en mémoire, saisie immédiate | Projet chargé une fois ; chaque saisie appliquée tout de suite puis enregistrée en arrière-plan (retour arrière si erreur) ; fin du rechargement global après chaque écriture | fait |
 
 Écarté : PGlite dans un Web Worker (PGlite disparaît à l'hébergement).
 
@@ -164,3 +164,33 @@ Lecture :
   - Le même scénario de 104 commandes, joué sur l'ancienne version puis sur le lot C dans une base de démo fraîche, donne les mêmes résultats. Il couvre chaque commande : saisie, période, affectation, collage (aperçu, filtre, Suppr), congés, « Déplacer… » sur des congés posés après coup, réalisé sur semaines proposées et saisies, retour au staffing, retouches et congés du plan, nouvelle ressource générique, annulations, refus (férié, semaine terminée, pas de 0,25 j, version enregistrée). Messages, manquants et écarts sont identiques, ainsi que les tables finales, comparées ligne à ligne (charge staffée, congés, réalisé, semaines saisies, charge planifiée, absences, états de répartition, ressources génériques). Seules différences : l'ordre des lignes dans les instantanés de Ctrl + Z, et le choix entre deux parts égales retirées par un congé. Ce choix départage par identifiant, tiré au hasard à chaque rechargement de la démo : deux passages du lot C diffèrent de la même façon entre eux.
   - Essai à la main des saisies, congés et Ctrl + Z au Staffing et au Plan de charge.
   - 32 nouveaux tests sur les commandes (135 tests au total).
+
+### Lot D — 17/12/2026
+
+Projet en mémoire : [projectStore.ts](../src/data/projectStore.ts) charge une fois paramètres, prestations, fériés, versions, staffing et, par version affichée, son contenu et son plan détaillé ; le Staffing et le Plan de charge les lisent par `useProjectData`. Chaque saisie (case, collage, congé, affectation, réalisé, Ctrl + Z) applique la commande du lot C à cet état, s'affiche aussitôt, puis s'enregistre en arrière-plan dans une file qui garde l'ordre ([writeQueue.ts](../src/data/writeQueue.ts)), par une seule fonction `persist` (le futur appel au serveur). En cas d'échec : message d'erreur et retour à l'état enregistré. Plus de rechargement global après une saisie ; répartition, versions, démo et autres écrans écrivent toujours en base puis rechargent. Au Staffing, une saisie ne redessine plus que les lignes qui changent, et le calcul lié au plan de référence n'est plus refait.
+
+Mesure : lot C (`def03f0`) puis lot D, l'un après l'autre sur la même origine, fenêtre visible (1500 × 900, médiane en ms, **avant → après**). La machine était nettement plus lente qu'aux lots précédents (lot C à 928 ms au lieu de 440 pour la saisie au Staffing par rôle) : comparer les colonnes entre elles, pas avec les tableaux plus haut.
+
+| Scénario | Staffing · par rôle | Staffing · par prestation | Plan · par rôle | Plan · par prestation |
+|---|---|---|---|---|
+| Ouvrir le calendrier | 898 → 266 | 2166 → 864 | 930 → 190 | 824 → 248 |
+| Semaine suivante / précédente | 68 → 55 | 539 → 187 | 79 → 41 | 265 → 53 |
+| Clic sur une case | 9 → 28 | 52 → 22 | 16 → 6 | 22 → 8 |
+| Flèche dans la grille | 2 → 2 | 2 → 1 | 2 → 1 | 6 → 3 |
+| Cliquer-glisser (par pas) | 7 → 7 | 44 → 11 | 13 → 4 | 12 → 6 |
+| Échelle Jour → Mois | 62 → 77 | — | — | — |
+| Échelle Mois → Jour | 107 → 101 | — | — | — |
+| **Saisie + Entrée : valeur affichée** | **928 → 103** | **2086 → 105** | **699 → 39** | **519 → 34** |
+| Saisie + Entrée : écran stable | 946 → 176 | 2106 → 270 | 709 → 71 | 532 → 69 |
+| Rechargement après une écriture | 654 → 454 | 637 → 489 | 411 → 338 | 352 → 406 |
+
+Lecture :
+
+- **Saisie 5 à 20 fois plus rapide.** Le Plan de charge passe sous la cible de 50 ms. Le Staffing est à ~100 ms sur cette machine ralentie (54 ms lors d'un premier essai dans de bonnes conditions, avant les deux dernières optimisations) : cible pas encore prouvée au Staffing.
+- « Rechargement après une écriture » mesure désormais un rechargement que la saisie ne déclenche plus (structure : répartition, version…).
+- « Clic sur une case » au Staffing par rôle (9 → 28) : à revérifier dans de meilleures conditions, la case et la saisie ouverte ne passent pas par le code modifié.
+- **Comportement identique**, vérifié :
+  - Les scénarios du lot C (51 et 53 commandes), joués sur le lot C puis le lot D dans une base de démo fraîche, donnent les mêmes messages, manquants et tables finales ; seules différences, le départage aléatoire entre deux parts égales déjà relevé au lot C.
+  - Échec forcé (`planchaPerf.failNextWrite()`) : la case affiche la saisie, puis le message d'erreur, puis revient à la valeur enregistrée.
+  - Essai des saisies, congés « C », collage, Suppr, Retour arrière et Ctrl + Z au Staffing et au Plan de charge, puis rechargement de la page : grilles identiques case par case. Ce contrôle a révélé que PGlite ne recopie une écriture dans le stockage du navigateur qu'à la requête suivante ; l'enregistrement force maintenant cette copie.
+  - 4 nouveaux tests sur la file d'enregistrement (139 tests au total).

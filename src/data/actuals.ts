@@ -11,9 +11,8 @@
 import type { Transaction } from '@electric-sql/pglite'
 import * as cmd from '../domain/actualEdit'
 import type { ActualChanges, ActualEditState, ActualPasteResult, ActualSnapshot, PersonDayLoad } from '../domain/actualEdit'
-import { fmtShort, mondayOf, todayIso, type IsoDate } from '../domain/dates'
+import { mondayOf, todayIso, type IsoDate } from '../domain/dates'
 import { holidaySet } from '../domain/holidays'
-import { getDb } from '../db/client'
 import type { PlanVersion } from './plan'
 import { select, write, writeTx } from './sql'
 
@@ -69,7 +68,7 @@ async function loadActualEdit(tx: Transaction, projectId: string, cells: { perso
 }
 
 /** Réécrit des semaines : réalisé du lundi au vendredi remplacé, état « saisie » posé ou retiré. */
-async function writeActualWeeks(tx: Transaction, projectId: string, ch: ActualChanges): Promise<void> {
+export async function writeActualWeeks(tx: Transaction, projectId: string, ch: ActualChanges): Promise<void> {
   if (ch.weeks.length === 0) return
   const persons = ch.weeks.map((w) => w.personId)
   const mondays = ch.weeks.map((w) => w.monday)
@@ -110,60 +109,6 @@ export class NeedPrestationError extends Error {
   constructor() {
     super('Choisissez la prestation de ce réalisé (hors staffing).')
   }
-}
-
-async function applyActual(
-  tx: Transaction,
-  projectId: string,
-  cells: { personId: string; date: IsoDate; days: number }[],
-  scope: string | null,
-  dryRun = false,
-): Promise<ActualPasteResult> {
-  const { changes, ...result } = cmd.applyActual(await loadActualEdit(tx, projectId, cells), { cells, scope })
-  if (!dryRun) await writeActualWeeks(tx, projectId, changes)
-  return result
-}
-
-/**
- * Saisit le réalisé d'une personne un jour donné (0 efface). Sans prestation,
- * imputation automatique ; NeedPrestationError s'il faut la choisir.
- */
-export function setActualDay(
-  projectId: string,
-  personId: string,
-  date: IsoDate,
-  days: number,
-  prestationId: string | null,
-): Promise<ActualSnapshot> {
-  return writeTx(async (tx) => {
-    const r = await applyActual(tx, projectId, [{ personId, date, days }], prestationId)
-    const miss = r.missing[0]
-    if (miss?.why === cmd.NEED_PRESTATION) throw new NeedPrestationError()
-    if (miss) throw new Error(`${fmtShort(date)} : ${miss.why}.`)
-    return r.snapshot
-  })
-}
-
-/** Collage, Retour arrière et Suppr sur le réalisé. `dryRun` : aperçu sans écrire. */
-export async function pasteActualCells(
-  projectId: string,
-  cells: { personId: string; date: IsoDate; days: number }[],
-  scope: string | null,
-  dryRun = false,
-): Promise<ActualPasteResult> {
-  if (!dryRun) return writeTx((tx) => applyActual(tx, projectId, cells, scope))
-  const db = await getDb()
-  return db.transaction((tx) => applyActual(tx, projectId, cells, scope, true))
-}
-
-/** Annule une saisie : remet les semaines touchées dans leur état d'avant. */
-export function restoreActualCells(projectId: string, snap: ActualSnapshot): Promise<void> {
-  return writeTx((tx) => writeActualWeeks(tx, projectId, cmd.restoreActualCells(snap)))
-}
-
-/** Abandonne la saisie d'une semaine : elle reprend la proposition du staffing. */
-export function resetWeekToStaffing(projectId: string, personId: string, monday: IsoDate): Promise<void> {
-  return writeTx((tx) => writeActualWeeks(tx, projectId, cmd.resetWeekToStaffing(personId, monday)))
 }
 
 // ───────────── Coûts hors équipe réels ─────────────

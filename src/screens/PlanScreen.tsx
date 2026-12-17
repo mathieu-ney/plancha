@@ -4,12 +4,6 @@ import {
   addPrestation,
   createDraftVersion,
   discardDraft,
-  getPlanCalendar,
-  getProjectSettings,
-  getVersionContent,
-  listHolidayOverrides,
-  listPrestations,
-  listVersions,
   movePrestation,
   removeExtraCostFromVersion,
   deletePrestation,
@@ -37,7 +31,7 @@ import { isEditable } from '../domain/versionLock'
 import { PlanCalendar } from './PlanCalendar'
 import { act, confirmAction, fmtEur, parseNum } from '../ui/actions'
 import { Field, Hint, IconButton } from '../ui/components'
-import { useQuery } from '../ui/hooks'
+import { useProjectData, useQuery } from '../ui/hooks'
 import { Modal } from '../ui/modal'
 
 /** Rien sur la prestation dans la version : ni budget, ni charge, ni coût hors équipe. */
@@ -80,10 +74,11 @@ const validEur = (v: string) => {
 
 /** Plan de charge (SPEC §5) : vue Tableau (budget et charge par prestation) et vue Calendrier, versionnées. */
 export function PlanScreen({ projectId }: { projectId: string }) {
-  const { data: settings } = useQuery(() => getProjectSettings(projectId), [projectId])
-  const { data: versions } = useQuery(() => listVersions(projectId), [projectId])
-  const { data: prestations } = useQuery(() => listPrestations(projectId), [projectId])
-  const { data: overrides } = useQuery(listHolidayOverrides, [])
+  // Projet en mémoire (src/data/projectStore.ts) : une retouche s'y applique et s'affiche tout de suite.
+  const settings = useProjectData(projectId, 'settings')
+  const versions = useProjectData(projectId, 'versions')
+  const prestations = useProjectData(projectId, 'prestations')
+  const overrides = useProjectData(projectId, 'overrides')
   const [picked, setPicked] = useState<{ project: string; id: string } | null>(null)
   const [view, setView] = useState<'table' | 'calendar'>('table')
 
@@ -96,22 +91,10 @@ export function PlanScreen({ projectId }: { projectId: string }) {
   const compare =
     selected?.status === 'draft' ? reference : saved.filter((v) => selected && v.number < selected.number).pop()
 
-  const { data: content } = useQuery(
-    () => (selected ? getVersionContent(selected.id) : Promise.resolve(undefined)),
-    [selected?.id],
-  )
-  const { data: cal } = useQuery(
-    () => (selected ? getPlanCalendar(projectId, selected.id) : Promise.resolve(undefined)),
-    [projectId, selected?.id],
-  )
-  const { data: compareCal } = useQuery(
-    () => (compare && view === 'calendar' ? getPlanCalendar(projectId, compare.id) : Promise.resolve(undefined)),
-    [projectId, compare?.id, view],
-  )
-  const { data: compareContent } = useQuery(
-    () => (compare ? getVersionContent(compare.id) : Promise.resolve(undefined)),
-    [compare?.id],
-  )
+  const content = useProjectData(projectId, selected ? `content:${selected.id}` : undefined)
+  const cal = useProjectData(projectId, selected ? `cal:${selected.id}` : undefined)
+  const compareCal = useProjectData(projectId, compare && view === 'calendar' ? `cal:${compare.id}` : undefined)
+  const compareContent = useProjectData(projectId, compare ? `content:${compare.id}` : undefined)
 
   // Calculés une fois par chargement (et non à chaque rendu) : fériés, tableaux de la version et de la comparée.
   const startDate = settings?.project.start_date

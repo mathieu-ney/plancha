@@ -80,7 +80,7 @@ Mesuré sur le code au commit `4d99f9c`. Les causes, par ordre d'importance :
 
 ---
 
-## Lot D — Projet en mémoire et saisie immédiate
+## Lot D — Projet en mémoire et saisie immédiate (fait le 17/12/2026, résultats dans PERF.md)
 
 **But** : la valeur saisie s'affiche tout de suite et l'écran ne se fige plus après une écriture. C'est la moitié navigateur de l'architecture d'hébergement retenue (README).
 

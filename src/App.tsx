@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { listProjects, resetWithDemoData, takeOverDatabase } from './data'
+import { useEffect, useState } from 'react'
+import { friendlyError, listProjects, onPersistError, resetWithDemoData, takeOverDatabase } from './data'
 import { ProjectsScreen } from './screens/ProjectsScreen'
 import { ReferentialScreen } from './screens/ReferentialScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -8,7 +8,7 @@ import { StaffingScreen } from './screens/StaffingScreen'
 import { SynthesesScreen } from './screens/SynthesesScreen'
 import { ToastHost } from './ui/components'
 import { ConfirmHost } from './ui/confirm'
-import { act, confirmAction } from './ui/actions'
+import { act, confirmAction, showToast } from './ui/actions'
 import { navigate, useDbOwnership, useQuery, useRoute } from './ui/hooks'
 
 /** Menu d'un projet, dans l'ordre de travail (SPEC §5). */
@@ -56,6 +56,8 @@ function Workspace() {
 
   const { data: projects } = useQuery(listProjects, [])
   const [busy, setBusy] = useState(false)
+  // Saisie déjà affichée dont l'enregistrement échoue : l'écran est revenu à ce qui est enregistré.
+  useEffect(() => onPersistError((e) => showToast(friendlyError(e), 'error')), [])
 
   const reset = async () => {
     if (

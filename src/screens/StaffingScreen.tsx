@@ -1,10 +1,6 @@
 import { Fragment, memo, useMemo, useState, type MouseEvent } from 'react'
 import {
   assignGeneric,
-  getProjectSettings,
-  getStaffing,
-  listHolidayOverrides,
-  listPrestations,
   NeedPrestationError,
   pasteActualCells,
   pasteStaffedCells,
@@ -53,7 +49,7 @@ import { Modal } from '../ui/modal'
 import { StatusPill } from '../ui/statusPill'
 import { useGridClipboard, useGridSelection, useRowSelection, type GridSelection } from '../ui/gridSelection'
 import { friendlyError } from '../data'
-import { useQuery } from '../ui/hooks'
+import { usePendingWrites, useProjectData } from '../ui/hooks'
 
 const SCALES: { value: Scale; label: string }[] = [
   { value: 'day', label: 'Jour' },
@@ -67,10 +63,11 @@ const name = (m: Member) => `${m.person.first_name} ${m.person.last_name}`
 /** Staffing (SPEC §3.4, §5) : personnes nommées par rôle, comparées à la version de référence du plan. */
 /** `focus` : date à afficher d'emblée (lien depuis les Alertes). */
 export function StaffingScreen({ projectId, focus }: { projectId: string; focus?: IsoDate }) {
-  const { data: settings } = useQuery(() => getProjectSettings(projectId), [projectId])
-  const { data: prestations } = useQuery(() => listPrestations(projectId), [projectId])
-  const { data: overrides } = useQuery(listHolidayOverrides, [])
-  const { data: staffing } = useQuery(() => getStaffing(projectId), [projectId])
+  // Projet en mémoire (src/data/projectStore.ts) : une saisie s'y applique et s'affiche tout de suite.
+  const settings = useProjectData(projectId, 'settings')
+  const prestations = useProjectData(projectId, 'prestations')
+  const overrides = useProjectData(projectId, 'overrides')
+  const staffing = useProjectData(projectId, 'staffing')
   // Même Set d'un rendu à l'autre : les calculs qui en dépendent (jours du projet, périodes) ne repartent pas.
   const startDate = settings?.project.start_date
   const endDate = settings?.project.end_date
@@ -124,6 +121,8 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const [scale, setScale] = useState<Scale>('day')
   const [grouping, setGrouping] = useGrouping()
   const [saving, setSaving] = useState(0)
+  // Saisies affichées dont l'enregistrement en arrière-plan n'est pas fini (file du store).
+  const writesPending = usePendingWrites()
   const [lastImputation, setLastImputation] = useState<Map<string, string>>(new Map())
   const [assigning, setAssigning] = useState<Assigning | null>(null)
   const [period, setPeriod] = useState<PeriodForm | null>(null)
@@ -152,9 +151,24 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
   const roleOfPerson = useMemo(() => new Map(members.map((m) => [m.person.id, m.role_id])), [members])
 
   // ── Agrégats par jour ──
+  // Par morceaux : une saisie ne refait que ce qui dépend du staffing et du réalisé (le plan de référence ne change pas).
+  const { planned, lines, staffed, actual, weeks: enteredWeeks, timeOff, elsewhere } = staffing
+  const planPart = useMemo(() => buildPlanPart(planned, lines, prestaById, resById, inRef), [planned, lines, prestaById, resById, inRef])
+  const staffedPart = useMemo(
+    () => buildStaffedPart(staffed, actual, enteredWeeks, prestaById, roleOfPerson, frontier),
+    [staffed, actual, enteredWeeks, prestaById, roleOfPerson, frontier],
+  )
+  const timeOffMap = useMemo(() => new Map(timeOff.map((t) => [`${t.person_id}|${t.date}`, t.days])), [timeOff])
+  const elsewhereMap = useMemo(() => new Map(elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days])), [elsewhere])
   const model = useMemo(
-    () => buildModel(staffing, prestaById, resById, roleOfPerson, inRef, frontier),
-    [staffing, prestaById, resById, roleOfPerson, inRef, frontier],
+    () => ({
+      ...planPart,
+      ...staffedPart,
+      ...buildRemaining(planned, resById, staffedPart.covered),
+      timeOff: timeOffMap,
+      elsewhere: elsewhereMap,
+    }),
+    [planPart, staffedPart, planned, resById, timeOffMap, elsewhereMap],
   )
 
   const staffedOn = (personId: string, d: IsoDate, scope: string | null = null) => staffedOnM(model, personId, d, scope)
@@ -517,6 +531,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       key={scope ? `p:${m.person.id}@${scope}` : `p:${m.person.id}`}
       m={m}
       scope={scope}
+      sig={personSig(view, m.person.id, scope)}
       view={view}
       ev={ev}
       sel={sel}
@@ -529,6 +544,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
       g={g}
       scope={scope}
       canAssign={canAssign}
+      sig={genericSig(view, g.id, scope)}
       view={view}
       ev={ev}
       sel={sel}
@@ -703,7 +719,7 @@ function StaffingView({ projectId, focus, settings, prestations, staffing, holid
           <button type="button" className="btn small" onClick={() => setCostsOpen(true)} title="Coûts hors équipe réels, en regard du budget">
             Coûts hors équipe
           </button>
-          {saving > 0 && (
+          {(saving > 0 || writesPending) && (
             <span className="chip warn" title="Le staffing n'est pas versionné : chaque modification est enregistrée aussitôt.">
               Enregistrement…
             </span>
@@ -1374,27 +1390,60 @@ function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }
 
 /** Jours de la fenêtre regroupés par semaine (lundi). */
 /** Agrégats par jour du staffing (cases, lignes de groupe, reste à pourvoir). */
-function buildModel(
-  staffing: StaffingData,
+const addTo = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v)
+const addPart = (m: Map<string, Map<string, number>>, k: string, p: string, v: number) => {
+  const parts = m.get(k) ?? new Map<string, number>()
+  parts.set(p, (parts.get(p) ?? 0) + v)
+  m.set(k, parts)
+}
+
+/** Ce qui ne dépend que du plan de référence : prévu par rôle, prestation et phase, arrivée et sortie des ressources. */
+function buildPlanPart(
+  planned: StaffingData['planned'],
+  lines: StaffingData['lines'],
   prestaById: Map<string, PrestationInfo>,
   resById: Map<string, StaffingData['resources'][number]>,
-  roleOfPerson: Map<string, string>,
   inRef: Set<string>,
+) {
+  const rolePlan = new Map<string, number>() // rôle|date
+  const span = new Map<string, { first: IsoDate; last: IsoDate }>() // générique : arrivée, sortie
+  const prestaPlan = new Map<string, number>() // prestation|date
+  for (const p of planned) {
+    const g = resById.get(p.generic_resource_id)
+    if (!g) continue
+    const sp = span.get(g.id)
+    span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
+    addTo(rolePlan, `${g.role_id}|${p.date}`, p.days)
+    addTo(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
+    addTo(prestaPlan, `${prestaById.get(p.prestation_id)?.phase_id}|${p.date}`, p.days) // total de la phase
+  }
+  const rolePhasePlan = new Map<string, number>()
+  for (const l of lines) {
+    if (!inRef.has(l.prestation_id)) continue
+    addTo(rolePhasePlan, `${l.role_id}|${prestaById.get(l.prestation_id)?.phase_id}`, l.days)
+  }
+  return { rolePlan, span, prestaPlan, rolePhasePlan }
+}
+
+/** Ce qui dépend du staffing et du réalisé : charge affichée par personne, rôle, prestation ; couverture des ressources. */
+function buildStaffedPart(
+  staffed: StaffingData['staffed'],
+  actual: StaffingData['actual'],
+  enteredWeeks: StaffingData['weeks'],
+  prestaById: Map<string, PrestationInfo>,
+  roleOfPerson: Map<string, string>,
   frontier: IsoDate,
 ) {
-  const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v)
-  const addPart = (m: Map<string, Map<string, number>>, k: string, p: string, v: number) => {
-    const parts = m.get(k) ?? new Map<string, number>()
-    parts.set(p, (parts.get(p) ?? 0) + v)
-    m.set(k, parts)
-  }
   // État des semaines de réalisé : personne|lundi.
-  const weekState = new Map<string, WeekState>(
-    staffing.weeks.map((w) => [`${w.person_id}|${w.week_start}`, 'entered']),
-  )
+  const weekState = new Map<string, WeekState>(enteredWeeks.map((w) => [`${w.person_id}|${w.week_start}`, 'entered']))
+  const mondays = new Map<IsoDate, IsoDate>()
+  const monday = (d: IsoDate) => {
+    let m = mondays.get(d)
+    if (m === undefined) mondays.set(d, (m = mondayOf(d)))
+    return m
+  }
   // Une semaine passée saisie montre le réalisé ; sinon (proposée, ou pas encore terminée), le staffing.
-  const showsActual = (personId: string, d: IsoDate) =>
-    isActualDay(d, frontier) && weekState.has(`${personId}|${mondayOf(d)}`)
+  const showsActual = (personId: string, d: IsoDate) => isActualDay(d, frontier) && weekState.has(`${personId}|${monday(d)}`)
   const rawParts = new Map<string, Map<string, number>>() // personne|date → prestation → j staffés
   const staffedParts = new Map<string, Map<string, number>>() // personne|date → prestation → j affichés
   const covered = new Map<string, number>() // générique|date|prestation → j
@@ -1406,79 +1455,55 @@ function buildModel(
   const shown = (personId: string, prestationId: string, date: IsoDate, days: number) => {
     const role = roleOfPerson.get(personId)
     addPart(staffedParts, `${personId}|${date}`, prestationId, days)
-    if (role) add(roleStaffed, `${role}|${date}`, days)
-    add(prestaStaffed, `${prestationId}|${date}`, days)
-    add(prestaStaffed, `${prestaById.get(prestationId)?.phase_id}|${date}`, days) // total de la phase
+    if (role) addTo(roleStaffed, `${role}|${date}`, days)
+    addTo(prestaStaffed, `${prestationId}|${date}`, days)
+    addTo(prestaStaffed, `${prestaById.get(prestationId)?.phase_id}|${date}`, days) // total de la phase
     personPresta.add(`${personId}|${prestationId}`)
   }
-  for (const s of staffing.staffed) {
+  for (const s of staffed) {
     if (s.generic_resource_id) {
-      add(covered, `${s.generic_resource_id}|${s.date}|${s.prestation_id}`, s.days)
+      addTo(covered, `${s.generic_resource_id}|${s.date}|${s.prestation_id}`, s.days)
       const k = `${s.person_id}|${s.date}`
       covers.set(k, (covers.get(k) ?? new Set()).add(s.generic_resource_id))
     }
     const role = roleOfPerson.get(s.person_id)
-    if (role) add(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
+    if (role) addTo(rolePhaseStaffed, `${role}|${prestaById.get(s.prestation_id)?.phase_id}`, s.days)
     addPart(rawParts, `${s.person_id}|${s.date}`, s.prestation_id, s.days)
     if (!showsActual(s.person_id, s.date)) shown(s.person_id, s.prestation_id, s.date, s.days)
   }
-  for (const a of staffing.actual) {
+  for (const a of actual) {
     if (showsActual(a.person_id, a.date)) shown(a.person_id, a.prestation_id, a.date, a.days)
   }
-  const rolePlan = new Map<string, number>() // rôle|date
+  return { staffedParts, rawParts, weekState, covered, covers, roleStaffed, rolePhaseStaffed, prestaStaffed, personPresta }
+}
+
+/** Reste à pourvoir des ressources génériques : plan de référence moins ce que les personnes couvrent. */
+function buildRemaining(
+  planned: StaffingData['planned'],
+  resById: Map<string, StaffingData['resources'][number]>,
+  covered: Map<string, number>,
+) {
   const remaining = new Map<string, number>() // générique|date
   const remainingTotal = new Map<string, number>() // générique
-  const span = new Map<string, { first: IsoDate; last: IsoDate }>() // générique : arrivée, sortie
-  const prestaPlan = new Map<string, number>() // prestation|date
   const remainingParts = new Map<string, Map<string, number>>() // générique|date → prestation → j
   const remainingByPresta = new Map<string, number>() // générique|prestation
-  for (const p of staffing.planned) {
-    const g = resById.get(p.generic_resource_id)
-    if (!g) continue
-    const sp = span.get(g.id)
-    span.set(g.id, { first: !sp || p.date < sp.first ? p.date : sp.first, last: !sp || p.date > sp.last ? p.date : sp.last })
-    const left = p.days - (covered.get(`${g.id}|${p.date}|${p.prestation_id}`) ?? 0)
-    add(rolePlan, `${g.role_id}|${p.date}`, p.days)
-    add(prestaPlan, `${p.prestation_id}|${p.date}`, p.days)
-    add(prestaPlan, `${prestaById.get(p.prestation_id)?.phase_id}|${p.date}`, p.days) // total de la phase
+  for (const p of planned) {
+    if (!resById.has(p.generic_resource_id)) continue
+    const g = p.generic_resource_id
+    const left = p.days - (covered.get(`${g}|${p.date}|${p.prestation_id}`) ?? 0)
     if (left > 0.001) {
-      add(remaining, `${g.id}|${p.date}`, left)
-      add(remainingTotal, g.id, left)
-      const parts = remainingParts.get(`${g.id}|${p.date}`) ?? new Map<string, number>()
-      parts.set(p.prestation_id, (parts.get(p.prestation_id) ?? 0) + left)
-      remainingParts.set(`${g.id}|${p.date}`, parts)
-      add(remainingByPresta, `${g.id}|${p.prestation_id}`, left)
+      addTo(remaining, `${g}|${p.date}`, left)
+      addTo(remainingTotal, g, left)
+      addPart(remainingParts, `${g}|${p.date}`, p.prestation_id, left)
+      addTo(remainingByPresta, `${g}|${p.prestation_id}`, left)
     }
   }
-  const rolePhasePlan = new Map<string, number>()
-  for (const l of staffing.lines) {
-    if (!inRef.has(l.prestation_id)) continue
-    add(rolePhasePlan, `${l.role_id}|${prestaById.get(l.prestation_id)?.phase_id}`, l.days)
-  }
-  const timeOff = new Map(staffing.timeOff.map((t) => [`${t.person_id}|${t.date}`, t.days]))
-  const elsewhere = new Map(staffing.elsewhere.map((t) => [`${t.person_id}|${t.date}`, t.days]))
-  return {
-    staffedParts,
-    rawParts,
-    weekState,
-    covers,
-    roleStaffed,
-    rolePlan,
-    remaining,
-    remainingTotal,
-    span,
-    rolePhasePlan,
-    rolePhaseStaffed,
-    prestaPlan,
-    prestaStaffed,
-    personPresta,
-    remainingParts,
-    remainingByPresta,
-    timeOff,
-    elsewhere,
-  }
+  return { remaining, remainingTotal, remainingParts, remainingByPresta }
 }
-type Model = ReturnType<typeof buildModel>
+
+type Model = ReturnType<typeof buildPlanPart> &
+  ReturnType<typeof buildStaffedPart> &
+  ReturnType<typeof buildRemaining> & { timeOff: Map<string, number>; elsewhere: Map<string, number> }
 
 /** Charge affichée : réalisé sur une semaine passée saisie ou validée, staffing sinon. */
 function staffedOnM(model: Model, personId: string, d: IsoDate, scope: string | null = null) {
@@ -1525,7 +1550,57 @@ type RowEvents = {
   openAssign: (genericId: string) => void
 }
 
-type RowProps = { view: RowView; ev: RowEvents; sel: GridSelection; detailOn: boolean }
+/** `sig` : empreinte de ce que la ligne affiche du modèle (personSig, genericSig). */
+type RowProps = { view: RowView; ev: RowEvents; sel: GridSelection; detailOn: boolean; sig: string }
+
+/**
+ * Empreinte de ce qu'une ligne de personne lit du modèle, sur les colonnes affichées :
+ * après une saisie (nouveau modèle), seules les lignes dont l'empreinte change sont
+ * redessinées. À tenir en phase avec PersonRow.
+ */
+function personSig(view: RowView, personId: string, scope: string | null): string {
+  const { model } = view
+  if (view.scale !== 'day') {
+    const rowKey = scope ? `p:${personId}@${scope}` : `p:${personId}`
+    return view.periods.map((p) => view.periodSums.get(rowKey, p.key, (d) => staffedOnM(model, personId, d, scope))).join(';')
+  }
+  let sig = ''
+  for (const d of view.days) {
+    const k = `${personId}|${d}`
+    sig += `${staffedOnM(model, personId, d, scope)},${model.timeOff.get(k) ?? 0},${model.elsewhere.get(k) ?? 0}`
+    if (isActualDay(d, view.frontier)) {
+      sig += `,${model.weekState.get(`${personId}|${view.dayInfo.mondayOf(d)}`) ?? ''},${rawStaffedOnM(model, personId, d, scope)}`
+    }
+    sig += ';'
+  }
+  return sig
+}
+
+/** Empreinte de ce qu'une ligne « à pourvoir » lit du modèle (voir personSig). À tenir en phase avec GenericRow. */
+function genericSig(view: RowView, genericId: string, scope: string | null): string {
+  const { model } = view
+  const sp = model.span.get(genericId)
+  const left = (scope ? model.remainingByPresta.get(`${genericId}|${scope}`) : model.remainingTotal.get(genericId)) ?? 0
+  const head = `${sp?.first ?? ''}|${sp?.last ?? ''}|${left}|`
+  if (view.scale !== 'day') {
+    const rowKey = scope ? `g:${genericId}@${scope}` : `g:${genericId}`
+    return head + view.periods.map((p) => view.periodSums.get(rowKey, p.key, (d) => remainingOnM(model, genericId, d, scope))).join(';')
+  }
+  return head + view.days.map((d) => remainingOnM(model, genericId, d, scope)).join(';')
+}
+
+/**
+ * Props égales pour une ligne : mêmes props, et une vue qui ne diffère que par le modèle
+ * (et ses totaux par période) avec la même empreinte : rien à redessiner.
+ */
+function rowPropsEqual<P extends RowProps>(a: P, b: P): boolean {
+  for (const k of Object.keys(b) as (keyof P)[]) if (k !== 'view' && a[k] !== b[k]) return false
+  if (a.view === b.view) return true
+  for (const k of Object.keys(b.view) as (keyof RowView)[]) {
+    if (k !== 'model' && k !== 'periodSums' && a.view[k] !== b.view[k]) return false
+  }
+  return true
+}
 
 const cellEvents = (sel: GridSelection, row: string, col: string) => ({
   onMouseDown: (e: MouseEvent) => sel.cellDown({ row, col }, e),
@@ -1647,7 +1722,7 @@ const PersonRow = memo(function PersonRow({ m, scope, view, ev, sel, detailOn }:
           })}
     </tr>
   )
-})
+}, rowPropsEqual)
 
 /** Ligne « à pourvoir » d'une ressource générique ; `scope` : prestation du groupe. */
 const GenericRow = memo(function GenericRow({
@@ -1711,7 +1786,7 @@ const GenericRow = memo(function GenericRow({
           })}
     </tr>
   )
-})
+}, rowPropsEqual)
 
 /** Totaux par colonne agrégée (ligne|colonne), chacun calculé à la première demande. */
 class PeriodSums {

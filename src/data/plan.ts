@@ -10,12 +10,11 @@
  * ni réalisé (domain/versionLock).
  */
 import type { Transaction } from '@electric-sql/pglite'
-import { getDb } from '../db/client'
 import type { ExtraCostLine, VersionContent } from '../domain/planTable'
 import { lineKey } from '../domain/planTable'
 import type { Strategy } from '../domain/allocation'
 import { versionEditState, type VersionEditState } from '../domain/versionLock'
-import { select, writeTx } from './sql'
+import { readyDb, select, writeTx } from './sql'
 import { assertEditable, isLatestSql, projectStartedSql } from './versionLock'
 
 export type PlanVersion = {
@@ -332,7 +331,7 @@ async function prestationUsageTx(tx: Transaction, prestationId: string): Promise
 
 /** Lecture seule : pas de notification de changement (writeTx relancerait les requêtes de l'écran). */
 export async function getPrestationUsage(prestationId: string): Promise<PrestationUsage> {
-  const db = await getDb()
+  const db = await readyDb()
   return db.transaction((tx) => prestationUsageTx(tx, prestationId))
 }
 

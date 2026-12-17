@@ -5,12 +5,13 @@
  * dans le build de production. Depuis la console du navigateur :
  *   await planchaPerf.run()   rejoue les scénarios sur le projet de démo volumineux
  *   planchaPerf.hud()         affiche ou masque la durée des vraies interactions
+ *   planchaPerf.failNextWrite()  fait échouer le prochain enregistrement d'une saisie (essai du retour arrière)
  *
  * Les scénarios « saisie » modifient des cases du projet de démo volumineux puis leur
  * rendent leur valeur : ils ne tournent sur aucun autre projet.
  */
 import { flushSync } from 'react-dom'
-import { LARGE_DEMO, listProjects } from '../data'
+import { failNextPersist, LARGE_DEMO, listProjects } from '../data'
 import { notifyChange } from '../data/events'
 import { pendingQueries } from '../ui/hooks'
 
@@ -61,7 +62,7 @@ async function until(cond: () => boolean, t0: number, timeout = 30_000): Promise
   return now() - t0
 }
 
-/** Écran stable : plus aucun chargement en cours (useQuery), rendus qui suivent compris. */
+/** Écran stable : plus aucun chargement ni enregistrement en cours (useQuery, store du projet), rendus qui suivent compris. */
 async function settled(t0: number): Promise<number> {
   await tick()
   await until(() => pendingQueries() === 0, t0)
@@ -411,10 +412,10 @@ export function hud(on = observer === null): void {
 
 declare global {
   interface Window {
-    planchaPerf?: { run: typeof run; hud: typeof hud }
+    planchaPerf?: { run: typeof run; hud: typeof hud; failNextWrite: typeof failNextPersist }
   }
 }
 
-window.planchaPerf = { run, hud }
+window.planchaPerf = { run, hud, failNextWrite: failNextPersist }
 if (localStorage.getItem(HUD_KEY) === '1') hud(true)
 if (import.meta.env.MODE === 'perf') console.info('[perf] Banc de mesure prêt : await planchaPerf.run() · planchaPerf.hud()')

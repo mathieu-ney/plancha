@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { getOwnership, onDataChange, onOwnershipChange, type DbOwnership } from '../data'
+import {
+  getOwnership,
+  onDataChange,
+  onOwnershipChange,
+  onPendingWritesChange,
+  pendingProjectLoads,
+  pendingWrites,
+  projectStore,
+  type DbOwnership,
+  type ProjectData,
+  type ProjectDataKey,
+} from '../data'
 
-/** Chargements useQuery en cours : le banc de mesure (src/dev/perf.ts) attend qu'il n'y en ait plus. */
+/**
+ * Chargements en cours (useQuery, store du projet) et saisies pas encore enregistrées :
+ * le banc de mesure (src/dev/perf.ts) attend qu'il n'y en ait plus.
+ */
 let inFlight = 0
-export const pendingQueries = () => inFlight
+export const pendingQueries = () => inFlight + pendingProjectLoads()
 
 /**
  * Charge une donnée asynchrone et la recharge à chaque écriture en base.
@@ -39,6 +53,30 @@ export function useQuery<T>(load: () => Promise<T>, deps: unknown[]): { data: T 
   }, [run])
 
   return { data, error }
+}
+
+/**
+ * Donnée du projet ouvert, lue dans son store (src/data/projectStore.ts) : chargée une
+ * fois, puis tenue à jour par les saisies (affichées tout de suite) et rechargée après
+ * les autres écritures. `enabled` faux : rien (undefined). Pendant le chargement d'une
+ * autre clé, la donnée précédente reste affichée (comme useQuery).
+ */
+export function useProjectData<K extends ProjectDataKey>(projectId: string, key: K | undefined): ProjectData[K] | undefined {
+  const store = projectStore(projectId)
+  const subscribe = useCallback((cb: () => void) => (key ? store.subscribe(key, cb) : () => {}), [store, key])
+  const data = useSyncExternalStore(subscribe, () => (key ? store.get(key) : undefined))
+  const [last, setLast] = useState<{ projectId: string; data: ProjectData[K] } | null>(null)
+  if (!key) return undefined
+  if (data !== undefined) {
+    if (last?.data !== data) setLast({ projectId, data })
+    return data
+  }
+  return last?.projectId === projectId ? last.data : undefined
+}
+
+/** Des saisies attendent encore d'être enregistrées (état « Enregistrement… »). */
+export function usePendingWrites(): boolean {
+  return useSyncExternalStore(onPendingWritesChange, () => pendingWrites() > 0)
 }
 
 // ───────────── Routage par ancre (#/…) ─────────────

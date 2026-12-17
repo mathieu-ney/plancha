@@ -28,6 +28,8 @@ export * from './allocation'
 export * from './staffing'
 export * from './actuals'
 export * from './synthesis'
+export * from './projectStore'
+export { onPendingWritesChange, pendingWrites } from './writeQueue'
 export { onDataChange } from './events'
 export { friendlyError } from './sql'
 

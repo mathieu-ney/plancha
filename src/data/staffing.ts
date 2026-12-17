@@ -3,13 +3,12 @@
  * état unique non versionné, enregistré à chaque modification et comparé à la
  * version de référence du plan (la dernière enregistrée).
  *
- * Les écritures chargent le projet en mémoire (StaffingState), y appliquent la
- * commande pure de src/domain/staffingModel.ts (blocage fériés et congés,
- * imputation par prestation, couverture des ressources génériques), puis
- * réécrivent les journées touchées.
+ * Les saisies du calendrier passent par le store du projet (projectStore.ts) :
+ * commande pure de src/domain/staffingModel.ts appliquée en mémoire, puis
+ * enregistrement en arrière-plan (writeStaffed, writeTimeOff). Les écritures
+ * restantes ici (Déplacer…, démo) chargent l'état depuis la base.
  */
 import type { Transaction } from '@electric-sql/pglite'
-import { getDb } from '../db/client'
 import { mondayOf, todayIso, type IsoDate } from '../domain/dates'
 import * as cmd from '../domain/staffingModel'
 import {
@@ -26,7 +25,7 @@ import {
   type TimeOffChanges,
 } from '../domain/staffingModel'
 import type { PlanVersion } from './plan'
-import { select, writeTx } from './sql'
+import { readyDb, select, writeTx } from './sql'
 
 export type { LeaveMovePlan, LeaveMoveTarget, LeaveSnapshot, StaffedLeaveResult, StaffedLoad, StaffedPasteResult, StaffedSnapshot }
 
@@ -195,7 +194,7 @@ async function loadStaffingState(tx: Transaction, projectId: string): Promise<St
 }
 
 /** Réécrit les journées changées : leurs lignes sont supprimées, puis les nouvelles insérées. */
-async function writeStaffed(tx: Transaction, projectId: string, ch: StaffedChanges): Promise<void> {
+export async function writeStaffed(tx: Transaction, projectId: string, ch: StaffedChanges): Promise<void> {
   if (ch.keys.length === 0) return
   await tx.query(
     `delete from staffed_load s using (select unnest($2::uuid[]) as person_id, unnest($3::date[]) as date) t
@@ -218,7 +217,7 @@ async function writeStaffed(tx: Transaction, projectId: string, ch: StaffedChang
 }
 
 /** Réécrit les congés changés (référentiel : ils valent pour tous les projets de la personne). */
-async function writeTimeOff(tx: Transaction, ch: TimeOffChanges): Promise<void> {
+export async function writeTimeOff(tx: Transaction, ch: TimeOffChanges): Promise<void> {
   if (ch.keys.length) {
     await tx.query(
       `delete from time_off t using (select unnest($1::uuid[]) as p, unnest($2::date[]) as d) k
@@ -238,67 +237,8 @@ async function writeTimeOff(tx: Transaction, ch: TimeOffChanges): Promise<void> 
 
 /** Lecture seule (aperçus) : transaction sans notification de changement. */
 async function readTx<R>(fn: (tx: Transaction) => Promise<R>): Promise<R> {
-  const db = await getDb()
+  const db = await readyDb()
   return db.transaction(fn)
-}
-
-// ───────────── Écritures ─────────────
-
-/**
- * Fixe la charge staffée d'une personne un jour donné. Sans filtre, la
- * variation est imputée : d'abord à ce qui reste à pourvoir ce jour-là, puis à
- * la prestation qui manque le plus. Renvoie l'imputation (« +0,5 → Lot 2 »).
- */
-export function setStaffedCell(
-  projectId: string,
-  personId: string,
-  date: IsoDate,
-  days: number,
-  prestationFilter: string | null,
-): Promise<string> {
-  return writeTx(async (tx) => {
-    const r = cmd.staffCell(await loadStaffingState(tx, projectId), { personId, date, days, prestationFilter })
-    await writeStaffed(tx, projectId, r.changes)
-    return r.message
-  })
-}
-
-/**
- * Saisie par période : X j/jour du … au … (jours ouvrés). Les fériés et congés
- * bloquent (dans la limite de 1 − congé du jour) ; les jours non placés sont
- * signalés, pas reportés. 0 efface la période.
- */
-export function staffPeriod(
-  projectId: string,
-  personId: string,
-  from: IsoDate,
-  to: IsoDate,
-  daysPerDay: number,
-  prestationFilter: string | null,
-): Promise<string> {
-  return writeTx(async (tx) => {
-    const r = cmd.staffPeriod(await loadStaffingState(tx, projectId), { personId, from, to, daysPerDay, prestationFilter })
-    await writeStaffed(tx, projectId, r.changes)
-    return r.message
-  })
-}
-
-/**
- * Affecte une personne à une ressource générique sur une période : elle reprend
- * son reste à pourvoir jour par jour, dans la limite de ses disponibilités.
- */
-export function assignGeneric(
-  projectId: string,
-  genericId: string,
-  personId: string,
-  from: IsoDate,
-  to: IsoDate,
-): Promise<string> {
-  return writeTx(async (tx) => {
-    const r = cmd.assignGeneric(await loadStaffingState(tx, projectId), { genericId, personId, from, to })
-    await writeStaffed(tx, projectId, r.changes)
-    return r.message
-  })
 }
 
 /** Données de démo : affecte des personnes aux ressources génériques du projet principal. Usage local. */
@@ -416,63 +356,4 @@ export async function lateLeaveDemo(): Promise<void> {
        on conflict (person_id, date) do update set days = excluded.days`,
     )
   })
-}
-
-// ───────────── Collage (SPEC §4.6) ─────────────
-
-/**
- * Colle des valeurs dans le staffing (écrasement, zéros compris). Un férié ou
- * un congé (dans la limite de 1 − congé du jour) ne reçoit pas la valeur, qui
- * n'est pas reportée ; une semaine terminée n'est jamais modifiée. `dryRun` :
- * aperçu sans écrire.
- */
-export async function pasteStaffedCells(
-  projectId: string,
-  cells: { personId: string; date: IsoDate; days: number }[],
-  prestationFilter: string | null,
-  dryRun = false,
-): Promise<StaffedPasteResult> {
-  const run = async (tx: Transaction): Promise<StaffedPasteResult> => {
-    const { changes, ...result } = cmd.pasteStaffedCells(await loadStaffingState(tx, projectId), { cells, prestationFilter })
-    if (!dryRun) await writeStaffed(tx, projectId, changes)
-    return result
-  }
-  return dryRun ? readTx(run) : writeTx(run)
-}
-
-// ───────────── Congés saisis dans le staffing (« C ») ─────────────
-
-/**
- * Saisie « C » (1 j) ou « 0,5C » dans le staffing : pose le congé de la personne
- * dans le référentiel (il vaut donc pour tous ses projets) ; 0 le retire. La
- * charge staffée du projet qui dépasse 1 − congé est retirée et redevient à
- * pourvoir ; celle des autres projets n'est pas touchée (alerte « Charge sur un
- * congé » de ces projets). Fériés, week-ends et semaines terminées sont refusés.
- */
-export function setStaffedLeave(
-  projectId: string,
-  cells: { personId: string; date: IsoDate }[],
-  days: number,
-): Promise<StaffedLeaveResult> {
-  cmd.checkLeaveDays(days)
-  return writeTx(async (tx) => {
-    const { changes, timeOffChanges, ...result } = cmd.setStaffedLeave(await loadStaffingState(tx, projectId), { cells, days })
-    await writeTimeOff(tx, timeOffChanges)
-    await writeStaffed(tx, projectId, changes)
-    return result
-  })
-}
-
-/** Annule une saisie de congés : congés et charge staffée remis tels qu'ils étaient. */
-export function restoreStaffedLeave(projectId: string, snap: LeaveSnapshot): Promise<void> {
-  return writeTx(async (tx) => {
-    const r = cmd.restoreStaffedLeave(snap)
-    await writeTimeOff(tx, r.timeOffChanges)
-    await writeStaffed(tx, projectId, r.changes)
-  })
-}
-
-/** Annule un collage : remet les journées telles qu'elles étaient. */
-export function restoreStaffedCells(projectId: string, snap: StaffedSnapshot): Promise<void> {
-  return writeTx((tx) => writeStaffed(tx, projectId, cmd.restoreStaffedCells(snap)))
 }

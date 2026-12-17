@@ -1,12 +1,22 @@
 import type { Transaction } from '@electric-sql/pglite'
 import { getDb } from '../db/client'
 import { notifyChange } from './events'
+import { whenIdle } from './writeQueue'
 
 type Params = unknown[]
 
+/**
+ * Base prête, une fois enregistrées les saisies déjà affichées (src/data/writeQueue.ts) :
+ * lectures et écritures voient toujours ce que l'écran montre.
+ */
+export async function readyDb() {
+  await whenIdle()
+  return getDb()
+}
+
 /** Lecture : renvoie les lignes typées. */
 export async function select<T>(sql: string, params: Params = []): Promise<T[]> {
-  const db = await getDb()
+  const db = await readyDb()
   const res = await db.query<T>(sql, params)
   return res.rows
 }
@@ -17,14 +27,14 @@ export async function selectOne<T>(sql: string, params: Params = []): Promise<T 
 
 /** Écriture simple (une requête), puis notification. */
 export async function write(sql: string, params: Params = []): Promise<void> {
-  const db = await getDb()
+  const db = await readyDb()
   await db.query(sql, params)
   notifyChange()
 }
 
 /** Écriture en plusieurs requêtes dans une transaction, puis notification. */
 export async function writeTx<R>(fn: (tx: Transaction) => Promise<R>): Promise<R> {
-  const db = await getDb()
+  const db = await readyDb()
   const r = await db.transaction(fn)
   notifyChange()
   return r
