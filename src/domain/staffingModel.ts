@@ -57,9 +57,26 @@ const PAST_WEEK = 'Semaine terminée : on y saisit le réalisé, plus le staffin
 type Row = { prestationId: string; genericId: string | null; q: number }
 const Q = (d: number) => Math.round(d * 4)
 
+/**
+ * Index tirés des lignes de staffing et du plan, gardés par tableau source : d'une saisie à
+ * l'autre sur le même état (projet en mémoire), le modèle repart d'une copie au lieu de tout
+ * réindexer. Les listes de lignes et les ensembles de personnes ne sont jamais modifiés en
+ * place après leur construction (remplacés), ce qui permet de les partager.
+ */
+type StaffedIndex = {
+  rows: Map<string, Row[]>
+  peopleOn: Map<IsoDate, Set<string>>
+  totals: Map<string, number>
+  /** Rôles des membres utilisés pour les totaux. */
+  roles: string
+}
+const staffedIndexes = new WeakMap<StaffingState['staffed'], StaffedIndex>()
+const plannedIndexes = new WeakMap<StaffingState['planned'], Map<string, Map<string, number>>>()
+
 /** Modèle en mémoire du staffing d'un projet : les règles s'y appliquent, `changes()` dit quoi écrire. */
 export class StaffingModel {
   private rows = new Map<string, Row[]>() // personne|date → lignes
+  private peopleOn = new Map<IsoDate, Set<string>>() // date → personnes ayant des lignes ce jour-là
   private touched = new Set<string>()
   private staffedTotal = new Map<string, number>() // prestation|rôle → quarts
   private roleOf = new Map<string, string>()
@@ -93,19 +110,52 @@ export class StaffingModel {
     }
     for (const t of state.timeOff) this.timeOff.set(`${t.person_id}|${t.date}`, Q(t.days))
     for (const l of state.lines) this.lineQ.set(`${l.prestation_id}|${l.role_id}`, Q(l.days))
-    for (const p of state.planned) {
-      const k = `${p.generic_resource_id}|${p.date}`
-      const m = this.planned.get(k) ?? new Map<string, number>()
-      m.set(p.prestation_id, Q(p.days))
-      this.planned.set(k, m)
+    // Plan : lu seulement, partagé tel quel.
+    const planned = plannedIndexes.get(state.planned)
+    if (planned) this.planned = planned
+    else {
+      for (const p of state.planned) {
+        const k = `${p.generic_resource_id}|${p.date}`
+        const m = this.planned.get(k) ?? new Map<string, number>()
+        m.set(p.prestation_id, Q(p.days))
+        this.planned.set(k, m)
+      }
+      plannedIndexes.set(state.planned, this.planned)
     }
-    for (const s of state.staffed) {
-      const k = `${s.person_id}|${s.date}`
-      const list = this.rows.get(k) ?? []
-      list.push({ prestationId: s.prestation_id, genericId: s.generic_resource_id, q: Q(s.days) })
-      this.rows.set(k, list)
-      this.addTotal(s.person_id, s.prestation_id, Q(s.days))
+    // Staffing : copie de l'index (les copies se modifient, l'index reste intact).
+    const roles = state.members.map((m) => `${m.person_id}:${m.role_id}`).join(',')
+    const index = staffedIndexes.get(state.staffed)
+    if (index && index.roles === roles) {
+      this.rows = new Map(index.rows)
+      this.peopleOn = new Map(index.peopleOn)
+      this.staffedTotal = new Map(index.totals)
+    } else {
+      for (const s of state.staffed) {
+        const k = `${s.person_id}|${s.date}`
+        const list = this.rows.get(k)
+        const row = { prestationId: s.prestation_id, genericId: s.generic_resource_id, q: Q(s.days) }
+        if (list) list.push(row)
+        else this.rows.set(k, [row])
+        const people = this.peopleOn.get(s.date)
+        if (people) people.add(s.person_id)
+        else this.peopleOn.set(s.date, new Set([s.person_id]))
+        this.addTotal(s.person_id, s.prestation_id, Q(s.days))
+      }
+      staffedIndexes.set(state.staffed, {
+        rows: new Map(this.rows),
+        peopleOn: new Map(this.peopleOn),
+        totals: new Map(this.staffedTotal),
+        roles,
+      })
     }
+  }
+
+  /** Remplace les lignes d'une journée (sans modifier les listes ni les ensembles partagés avec l'index). */
+  private setRows(personId: string, date: IsoDate, rows: Row[]) {
+    this.rows.set(`${personId}|${date}`, rows)
+    const people = this.peopleOn.get(date)
+    if (!people) this.peopleOn.set(date, new Set([personId]))
+    else if (!people.has(personId)) this.peopleOn.set(date, new Set(people).add(personId))
   }
 
   private addTotal(personId: string, prestationId: string, q: number) {
@@ -159,9 +209,9 @@ export class StaffingModel {
   remaining(genericId: string, date: IsoDate, exceptPerson?: string): Map<string, number> {
     const out = new Map(this.planned.get(`${genericId}|${date}`) ?? [])
     if (out.size === 0) return out
-    for (const [k, rows] of this.rows) {
-      if (!k.endsWith(`|${date}`) || (exceptPerson && k.startsWith(`${exceptPerson}|`))) continue
-      for (const r of rows) if (r.genericId === genericId && out.has(r.prestationId)) out.set(r.prestationId, out.get(r.prestationId)! - r.q)
+    for (const person of this.peopleOn.get(date) ?? []) {
+      if (person === exceptPerson) continue
+      for (const r of this.rows.get(`${person}|${date}`) ?? []) if (r.genericId === genericId && out.has(r.prestationId)) out.set(r.prestationId, out.get(r.prestationId)! - r.q)
     }
     for (const [p, q] of out) if (q <= 0) out.delete(p)
     return out
@@ -236,7 +286,7 @@ export class StaffingModel {
     const key = `${personId}|${date}`
     for (const r of this.rows.get(key) ?? []) this.addTotal(personId, r.prestationId, -r.q)
     const rows = coverDay(next, free)
-    this.rows.set(key, rows)
+    this.setRows(personId, date, rows)
     for (const r of rows) this.addTotal(personId, r.prestationId, r.q)
     this.touched.add(key)
     return moves
@@ -275,7 +325,7 @@ export class StaffingModel {
     const key = `${personId}|${date}`
     for (const r of this.rows.get(key) ?? []) this.addTotal(personId, r.prestationId, -r.q)
     const rows = coverDay(parts, free)
-    this.rows.set(key, rows)
+    this.setRows(personId, date, rows)
     for (const r of rows) this.addTotal(personId, r.prestationId, r.q)
     this.touched.add(key)
   }

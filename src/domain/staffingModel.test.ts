@@ -222,3 +222,45 @@ describe('Commande « Déplacer… » (charge sur un congé)', () => {
     expect(moveLeaveLoad(base(), { personId: 'P1', dates: ['2027-01-07'], target: { kind: 'later' } }).message).toBe('Rien à déplacer.')
   })
 })
+
+describe('Index gardés d’une commande à l’autre (lot D)', () => {
+  it('une commande ne modifie pas l’état partagé : la suivante donne le même résultat que sur un état neuf', () => {
+    const rows = [
+      staffed('P1', '2027-01-05', 'A', 0.5, 'G1'),
+      staffed('P2', '2027-01-05', 'B', 1, 'G1'),
+      staffed('P1', '2027-01-06', 'B', 0.5),
+    ]
+    const planned = [
+      { prestation_id: 'A', generic_resource_id: 'G1', date: '2027-01-05', days: 1 },
+      { prestation_id: 'B', generic_resource_id: 'G1', date: '2027-01-05', days: 1 },
+      { prestation_id: 'A', generic_resource_id: 'G1', date: '2027-01-07', days: 1 },
+    ]
+    const shared = base({ staffed: rows, planned })
+    const fresh = () => base({ staffed: rows.map((r) => ({ ...r })), planned: planned.map((p) => ({ ...p })) })
+    // Plusieurs commandes sur le même état : chacune part d'une copie des index.
+    staffCell(shared, { personId: 'P1', date: '2027-01-05', days: 1, prestationFilter: null })
+    staffCell(shared, { personId: 'P2', date: '2027-01-07', days: 1, prestationFilter: null })
+    staffPeriod(shared, { personId: 'P1', from: '2027-01-05', to: '2027-01-08', daysPerDay: 0.25, prestationFilter: null })
+    for (const cmd of [
+      { personId: 'P1', date: '2027-01-05', days: 1, prestationFilter: null },
+      { personId: 'P2', date: '2027-01-07', days: 0.75, prestationFilter: 'A' },
+      { personId: 'P1', date: '2027-01-06', days: 0, prestationFilter: null },
+    ]) {
+      expect(staffCell(shared, cmd)).toEqual(staffCell(fresh(), cmd))
+    }
+    // Totaux par prestation (choix de la prestation qui manque le plus) : pas repris d'une commande à l'autre.
+    const lines = [
+      { prestation_id: 'A', role_id: 'R', days: 2 },
+      { prestation_id: 'B', role_id: 'R', days: 1.5 },
+    ]
+    const empty = base({ lines, staffed: [] })
+    const second = { personId: 'P2', date: '2027-01-08', days: 1, prestationFilter: null }
+    staffCell(empty, { personId: 'P1', date: '2027-01-07', days: 1, prestationFilter: null }) // construit l'index
+    staffCell(empty, { personId: 'P1', date: '2027-01-11', days: 1, prestationFilter: null }) // part d'une copie
+    expect(staffCell(empty, second)).toEqual(staffCell(base({ lines, staffed: [] }), second))
+    // Membres changés : les totaux par rôle ne sont pas repris de l'index.
+    const otherRoles = { ...shared, members: [{ person_id: 'P1', role_id: 'R', first_name: 'Anne' }] }
+    const cmd = { personId: 'P1', date: '2027-01-07', days: 1, prestationFilter: null }
+    expect(staffCell(otherRoles, cmd)).toEqual(staffCell({ ...fresh(), members: otherRoles.members }, cmd))
+  })
+})

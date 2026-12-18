@@ -194,3 +194,32 @@ Lecture :
   - Échec forcé (`planchaPerf.failNextWrite()`) : la case affiche la saisie, puis le message d'erreur, puis revient à la valeur enregistrée.
   - Essai des saisies, congés « C », collage, Suppr, Retour arrière et Ctrl + Z au Staffing et au Plan de charge, puis rechargement de la page : grilles identiques case par case. Ce contrôle a révélé que PGlite ne recopie une écriture dans le stockage du navigateur qu'à la requête suivante ; l'enregistrement force maintenant cette copie.
   - 4 nouveaux tests sur la file d'enregistrement (139 tests au total).
+
+### Lot D, suite : saisie au Staffing — 17/12/2026
+
+Le Staffing restait au-dessus de la cible. Une instrumentation de la saisie a montré où partait le temps, et quatre corrections ont suivi :
+
+- **Une seule ligne redessinée au lieu de toutes.** À l'échelle Jour, la vue des lignes recevait un tableau vide neuf à chaque calcul (`periods: []`) : toutes les lignes de personnes (171 en vue par prestation) se croyaient changées et se redessinaient. Tableau vide partagé ; une saisie ne redessine plus que la ligne touchée.
+- **Modèle du calendrier mis à jour au lieu d'être recalculé** ([staffingViewModel.ts](../src/screens/staffingViewModel.ts)) : le projet en mémoire indique les lignes de staffing retirées et ajoutées ; le modèle (charge affichée, couverture, reste à pourvoir) ne refait que les journées et les ressources génériques touchées. Les empreintes des lignes non touchées sont reprises. Repli sur le calcul complet dès qu'autre chose change (réalisé, semaines saisies, rechargement).
+- **Commande plus légère** ([staffingModel.ts](../src/domain/staffingModel.ts)) : le reste à pourvoir d'un jour ne parcourt plus toutes les lignes de staffing (index par date), et les index du staffing et du plan sont repris d'une commande à l'autre sur le même état (copie, jamais modifiés en place).
+- **Moins de rendus** : les saisies ne passent plus par le compteur `saving` de l'écran (deux rendus complets de plus à chacune) ; « Enregistrement… » suit la file. Le regroupement par prestation n'est plus calculé en vue par rôle.
+
+Correction au passage : avec `relaxedDurability` ([client.ts](../src/db/client.ts)), `db.syncToFs()` lance la recopie dans IndexedDB sans l'attendre ; un rechargement juste après la fin de la file pouvait perdre la dernière saisie (constaté en essai). La recopie est maintenant attendue, hors de la file (les saisies suivantes ne l'attendent pas), regroupée quand plusieurs saisies arrivent pendant qu'elle tourne, et « Enregistrement… » dure jusqu'à sa fin.
+
+Mesure (même méthode, deux passages dans la même séance, machine lente et très variable ce jour-là : le Plan de charge, non modifié, y varie de 32 à 57 ms), médiane en ms, **lot D commité → suite** :
+
+| Saisie + Entrée : valeur affichée | Staffing · par rôle | Staffing · par prestation | Plan · par rôle | Plan · par prestation |
+|---|---|---|---|---|
+| 1er passage | 101 → 28 | 172 → 55 | 57 → 40 | 54 → 49 |
+| 2e passage | 143 → 77 | 173 → 68 | 47 → 37 | 54 → 55 |
+| Écran stable (2e passage) | 259 → 204 | 345 → 205 | 85 → 60 | 104 → 106 |
+
+Lecture :
+
+- **Saisie au Staffing 2,5 à 4 fois plus rapide**, désormais au niveau du Plan de charge (qui était sous les 50 ms dans de bonnes conditions). Sur cette machine ralentie, le Staffing est autour de la cible : sous 50 ms par rôle au 1er passage, au-dessus au 2e.
+- Ce qui reste, en vue par prestation : la commande et le gestionnaire de saisie (≈ 20–30 ms), puis le rendu (≈ 20–50 ms). Aller plus loin demanderait d'éviter les copies d'index à chaque commande, ou de virtualiser la grille.
+- **Comportement identique**, vérifié :
+  - Les scénarios du lot C (51 et 53 commandes), rejoués sur une démo fraîche : résultats et tables finales strictement identiques à ceux du lot D commité.
+  - À l'écran, après une suite de saisies, congés, collages, Suppr et Ctrl + Z (par rôle et par prestation), la grille mise à jour pas à pas est identique case par case, infobulles comprises, à la grille recalculée au rechargement (46 et 211 lignes).
+  - Échec forcé : retour à la valeur enregistrée, message d'erreur. Cinq saisies suivies d'un rechargement immédiat : toutes conservées.
+  - Tests : le modèle mis à jour comparé au calcul complet sur 300 saisies aléatoires, les index partagés de la commande, la recopie suivie hors de la file (143 tests au total ; les tests échouent bien si l'on casse volontairement la mise à jour ou le partage).

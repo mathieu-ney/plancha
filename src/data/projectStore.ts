@@ -34,6 +34,7 @@ import type {
   TimeOffChanges,
 } from '../domain/staffingModel'
 import * as staffingCmd from '../domain/staffingModel'
+import type { PGlite } from '@electric-sql/pglite'
 import { getDb } from '../db/client'
 import { NeedPrestationError, writeActualWeeks } from './actuals'
 import { getPlanCalendar, writePlanChanges, type AllocationState, type PlanCalendarData } from './allocation'
@@ -45,7 +46,7 @@ import { selectOne } from './sql'
 import { getStaffing, writeStaffed, writeTimeOff, type StaffingData } from './staffing'
 import type { HolidayOverride, ProjectSettings } from './types'
 import { assertEditable, checkEditable } from './versionLock'
-import { enqueue, pendingWrites, whenIdle } from './writeQueue'
+import { enqueue, queuedWrites, trackSync, whenIdle } from './writeQueue'
 
 /** Tranches du projet en mémoire, par clé. */
 export type ProjectData = {
@@ -72,7 +73,7 @@ type Slice = {
 
 /** Chargements de tranches en cours : le banc de mesure (src/dev/perf.ts) attend qu'il n'y en ait plus. */
 let loadsInFlight = 0
-export const pendingProjectLoads = () => loadsInFlight + pendingWrites()
+export const pendingProjectLoads = () => loadsInFlight + queuedWrites()
 
 // ───────────── Enregistrement ─────────────
 
@@ -117,9 +118,50 @@ export async function persist(projectId: string, command: Command, ch: Persisted
   })
   // PGlite ne recopie pas une transaction dans IndexedDB à sa validation, mais à la requête
   // suivante : avant le lot D, le rechargement qui suivait chaque écriture s'en chargeait.
-  // Sans lui, la saisie resterait en mémoire seulement (perdue si la page est rechargée).
-  await db.syncToFs()
+  // Et avec relaxedDurability (src/db/client.ts), db.syncToFs() lance la recopie sans l'attendre.
+  // La recopie est donc lancée et suivie ici : « Enregistrement… » dure jusqu'à ce qu'elle soit
+  // faite, sans retenir la file (les saisies suivantes s'enregistrent pendant ce temps).
+  const synced = syncToDisk(db)
+  trackSync(synced)
+  synced.catch((e: unknown) => {
+    for (const fn of errorListeners) fn(e)
+  })
 }
+
+/**
+ * Recopie de la base dans IndexedDB, attendue (contrairement à db.syncToFs() avec relaxedDurability).
+ * Une seule à la fois : les saisies arrivées pendant une recopie partagent la suivante.
+ */
+let syncRunning: Promise<void> | null = null
+let syncNext: Promise<void> | null = null
+function syncToDisk(db: PGlite): Promise<void> {
+  if (!syncRunning) {
+    syncRunning = (db.fs ? db.fs.syncToFs() : db.syncToFs()).finally(() => {
+      syncRunning = null
+    })
+    return syncRunning
+  }
+  syncNext ??= syncRunning.then(
+    () => undefined,
+    () => undefined,
+  ).then(() => {
+    syncNext = null
+    return syncToDisk(db)
+  })
+  return syncNext
+}
+
+/**
+ * Lignes de staffing retirées et ajoutées par la dernière saisie, par tableau produit :
+ * le calendrier en déduit son modèle sans tout reparcourir (src/screens/staffingViewModel.ts).
+ */
+export type StaffedDelta = {
+  from: StaffingData['staffed']
+  removed: readonly StaffingData['staffed'][number][]
+  added: readonly StaffingData['staffed'][number][]
+}
+const staffedDeltas = new WeakMap<StaffingData['staffed'], StaffedDelta>()
+export const staffedDeltaOf = (staffed: StaffingData['staffed']): StaffedDelta | undefined => staffedDeltas.get(staffed)
 
 const errorListeners = new Set<(e: unknown) => void>()
 
@@ -203,7 +245,7 @@ export class ProjectStore {
           const gen = this.gen
           const data = await load()
           // Une saisie ou une notification est passée pendant la lecture : la relire.
-          if (s.dirty || gen !== this.gen || pendingWrites() > 0) continue
+          if (s.dirty || gen !== this.gen || queuedWrites() > 0) continue
           s.data = data
           s.loaded = true
           s.error = null
@@ -337,9 +379,19 @@ export class ProjectStore {
   private applyStaffed(ch: StaffedChanges, timeOff?: TimeOffChanges): void {
     const st = this.get('staffing')!
     const next: StaffingData = { ...st }
-    if (ch.keys.length) {
+    if (ch.keys.length || ch.rows.length) {
       const keys = new Set(ch.keys.map((k) => cellKey(k.personId, k.date)))
-      next.staffed = st.staffed.filter((r) => !keys.has(cellKey(r.person_id, r.date))).concat(ch.rows)
+      const removed: StaffingData['staffed'] = []
+      next.staffed = st.staffed
+        .filter((r) => {
+          if (!keys.has(cellKey(r.person_id, r.date))) return true
+          removed.push(r)
+          return false
+        })
+        .concat(ch.rows)
+      // Un seul niveau : l'écart précédent est oublié, pour ne pas garder en mémoire toutes les versions.
+      staffedDeltas.delete(st.staffed)
+      staffedDeltas.set(next.staffed, { from: st.staffed, removed, added: ch.rows })
     }
     if (timeOff && (timeOff.keys.length || timeOff.rows.length)) {
       // Congés des membres sur les dates du projet (comme getStaffing).

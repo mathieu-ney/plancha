@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { enqueue, onPendingWritesChange, pendingWrites, whenIdle } from './writeQueue'
+import { enqueue, onPendingWritesChange, pendingWrites, queuedWrites, trackSync, whenIdle } from './writeQueue'
 
 const later = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
@@ -53,5 +53,22 @@ describe('file des enregistrements (lot D)', () => {
     await enqueue(async () => undefined)
     off()
     expect(seen).toEqual([1, 0])
+  })
+})
+
+describe('recopie sur disque suivie hors de la file', () => {
+  it('compte dans « Enregistrement… » sans retenir la file ni les lectures', async () => {
+    let done!: () => void
+    const disk = new Promise<void>((r) => (done = r))
+    trackSync(disk)
+    expect(pendingWrites()).toBe(1)
+    expect(queuedWrites()).toBe(0)
+    await whenIdle() // les lectures n'attendent pas la recopie
+    await enqueue(async () => undefined) // ni les enregistrements suivants
+    expect(pendingWrites()).toBe(1)
+    done()
+    await disk
+    await Promise.resolve()
+    expect(pendingWrites()).toBe(0)
   })
 })
