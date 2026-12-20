@@ -56,3 +56,7 @@ Les mêmes migrations seront appliquées avec la CLI Supabase (`supabase link`, 
 - **Écartées** : les lectures requête par requête depuis le navigateur (trop d'allers-retours) ; la copie locale de la base synchronisée en continu (local-first, par exemple Electric), plus rapide encore mais bien plus complexe, à reconsidérer seulement si le travail à plusieurs en temps réel devient central.
 
 Déjà en place en local ([plan d'amélioration des performances](docs/PERF.md), lots C et D) : les règles d'écriture en code pur dans `src/domain`, et les calendriers sur un état du projet en mémoire avec saisie immédiate ([projectStore.ts](src/data/projectStore.ts)). À l'hébergement, il ne restera qu'à remplacer l'enregistrement dans PGlite (`persist`) par l'appel au serveur.
+
+## Licence
+
+Code publié sous [licence MIT](LICENSE), © 2026 Mathieu Ney.
