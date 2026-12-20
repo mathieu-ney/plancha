@@ -1,4 +1,4 @@
-# Spécification fonctionnelle — PlanCha (plan-charge-web)
+# Spécification fonctionnelle — PlanCha
 
 > Version 1.7 · 14/12/2026 · En relecture.
 >

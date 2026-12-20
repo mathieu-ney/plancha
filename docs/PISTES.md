@@ -1,4 +1,4 @@
-# Pistes de simplification — plan-charge-web
+# Pistes de simplification — PlanCha
 
 Idées étudiées mais non retenues pour l'instant. Elles ne font pas partie de la spécification ([SPEC.md](SPEC.md)).
 

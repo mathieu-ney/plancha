@@ -1,6 +1,6 @@
 # PlanCha
 
-**PlanCha** (dépôt `plan-charge-web`) : application de gestion de plan de charge et de calcul de rentabilité, paramétrable pour être réutilisée sur plusieurs projets.
+**PlanCha** (dépôt `plancha`) : application de gestion de plan de charge et de calcul de rentabilité, paramétrable pour être réutilisée sur plusieurs projets.
 
 **Stack :** React + TypeScript (Vite) · PostgreSQL — [PGlite](https://pglite.dev) en local, Supabase au déploiement (plus tard).
 
